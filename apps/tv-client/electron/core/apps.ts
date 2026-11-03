@@ -6,7 +6,8 @@ import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { app, nativeImage, shell } from 'electron';
 import type { AppEntry, AppsState, AppWindow } from '@tvbox/shared';
-import type { DesktopHelper, RawAppsListing, RawWindow } from './desktop';
+import type { RawAppsListing, RawWindow } from './desktop';
+import type { AppSource, DesktopAdapter } from '../platform/types';
 import type { TvDatabase } from './db';
 
 type Override = Partial<Pick<AppEntry, 'name' | 'hidden' | 'pinned' | 'fullscreen' | 'args' | 'lastLaunchedAt'>>;
@@ -76,12 +77,14 @@ export class AppLauncher extends EventEmitter {
   private error: string | null = null;
 
   constructor(
-    private readonly helper: DesktopHelper,
+    private readonly helper: DesktopAdapter,
     private readonly db: TvDatabase,
     /** Native window handle of the TVBox window (decimal string) */
     private readonly tvboxHwnd: () => string | null,
     /** Bring TVBox back to the front */
     private readonly restoreTvbox: () => void,
+    /** Where the programs come from (the platform adapter) */
+    private readonly source: AppSource,
   ) {
     super();
     const cached = db.getJson<AppEntry[]>('apps:cache');
@@ -152,18 +155,11 @@ export class AppLauncher extends EventEmitter {
     this.loading = (async () => {
       try {
         const t0 = Date.now();
-        // shortcuts and Steam are read directly; only Store apps need PowerShell (optional)
-        const [shortcuts, steamPath, store] = await Promise.all([
-          collectShortcuts().catch((e) => {
-            console.error('[apps] shortcuts', e);
-            return [];
-          }),
-          readSteamPath(),
-          this.helper.available ? this.helper.storeApps().catch(() => null) : Promise.resolve(null),
-        ]);
-        const raw: RawAppsListing = { shortcuts, steamPath, store: store || [], registry: [] };
+        const raw: RawAppsListing = await this.source.collect(this.helper);
         const drafts = this.collect(raw);
-        console.log(`[apps] ${shortcuts.length} shortcuts, ${store?.length ?? 'no'} store apps, steam: ${steamPath || '—'} → ${drafts.length} programs in ${Date.now() - t0} ms`);
+        console.log(
+          `[apps] ${raw.shortcuts?.length ?? 0} shortcuts, ${raw.store?.length ?? 0} store apps, ${raw.native?.length ?? 0} desktop entries, steam: ${raw.steamPath || '—'} → ${drafts.length} programs in ${Date.now() - t0} ms`,
+        );
         this.error = drafts.length ? null : this.helper.failure || 'Не нашлось ни одной программы';
         const apps = await Promise.all(
           drafts.map(async (d) => ({
@@ -256,6 +252,11 @@ export class AppLauncher extends EventEmitter {
         defaultHidden: SYSTEM_STORE.test(s.appId),
       });
     }
+    for (const n of list(raw.native)) {
+      const name = clean(n.name);
+      if (!name || JUNK_NAME.test(name)) continue;
+      add({ key: hash(n.key), name, kind: n.kind || 'desktop', target: n.target, args: n.args, dir: n.dir, iconSource: n.icon, defaultHidden: n.hidden });
+    }
     for (const r of list(raw.registry)) {
       const name = clean(r.name);
       const exe = iconPath(r.icon);
@@ -272,7 +273,10 @@ export class AppLauncher extends EventEmitter {
     let url: string | undefined;
     try {
       if (/^(shell:|[a-z0-9.+-]{2,}:\/\/|steam:)/i.test(source)) url = undefined;
-      else if (/\.(png|jpe?g|ico|bmp)$/i.test(source)) {
+      else if (/\.svg$/i.test(source) && fs.statSync(source).size < 300_000) {
+        // Linux icon themes are often SVG: the remote shows it as it is
+        url = `data:image/svg+xml;base64,${fs.readFileSync(source).toString('base64')}`;
+      } else if (/\.(png|jpe?g|ico|bmp)$/i.test(source)) {
         const img = nativeImage.createFromPath(source);
         if (!img.isEmpty()) url = img.resize({ width: 64, height: 64, quality: 'best' }).toDataURL();
       } else if (exists(source)) {
@@ -289,7 +293,19 @@ export class AppLauncher extends EventEmitter {
   // ------------------------------------------------------------------ custom programs
   async addCustom(file: string, name?: string): Promise<AppEntry> {
     const p = path.resolve(String(file || ''));
-    if (!/\.(exe|lnk|url|bat|cmd)$/i.test(p) || !exists(p)) throw new Error('not_found');
+    // Windows: programs and their shortcuts; elsewhere: any executable file (or a .desktop entry)
+    const runnable =
+      process.platform === 'win32'
+        ? /\.(exe|lnk|url|bat|cmd)$/i.test(p)
+        : (() => {
+            try {
+              fs.accessSync(p, fs.constants.X_OK);
+              return fs.statSync(p).isFile();
+            } catch {
+              return false;
+            }
+          })();
+    if (!runnable || !exists(p)) throw new Error('not_found');
     const entry: AppEntry & { dir?: string } = {
       id: hash('custom|' + p),
       name: (name || '').trim() || path.basename(p).replace(/\.(exe|lnk|url|bat|cmd)$/i, ''),
@@ -420,8 +436,8 @@ export class AppLauncher extends EventEmitter {
       this.schedule(400);
       return r === 'small' ? { ok: false, error: 'window_fixed_size' } : { ok: true };
     }
-    if (action === 'maximize') await this.helper.show(hwnd, 3);
-    else if (action === 'minimize') await this.helper.show(hwnd, 6);
+    if (action === 'maximize') await this.helper.windowState(hwnd, 'maximize');
+    else if (action === 'minimize') await this.helper.windowState(hwnd, 'minimize');
     else return { ok: false, error: 'bad_action' };
     this.schedule(400);
     return { ok: true };

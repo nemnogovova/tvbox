@@ -19,6 +19,11 @@
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
 
+            <!-- Direct Share: "На телевизор" in the first row of the share sheet -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -72,6 +77,8 @@
     </application>
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- in-app update: the new APK is downloaded by the app and handed to the system installer -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

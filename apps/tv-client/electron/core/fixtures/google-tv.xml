@@ -1,0 +1,114 @@
+<sdk:sdk-sys-img>
+<remotePackage path="system-images;android-34;google-tv;x86">
+    <type-details xsi:type="sys-img:sysImgDetailsType">
+      <api-level>34</api-level>
+      <extension-level>7</extension-level>
+      <base-extension>true</base-extension>
+      <tag>
+        <id>google-tv</id>
+        <display>Google TV</display>
+      </tag>
+      <abi>x86</abi>
+    </type-details>
+    <revision>
+      <major>3</major>
+    </revision>
+    <display-name>Google TV Intel x86 Atom System Image</display-name>
+    <uses-license ref="android-sdk-license"/>
+    <dependencies>
+      <dependency path="emulator">
+        <min-revision>
+          <major>28</major>
+          <minor>1</minor>
+          <micro>6</micro>
+        </min-revision>
+      </dependency>
+    </dependencies>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>871139565</size>
+          <checksum type="sha1">277568ce3312a7e84f49cde8252e7bdce18faedf</checksum>
+          <url>x86-34_r03.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+<remotePackage path="system-images;android-34;google-tv;arm64-v8a">
+    <type-details xsi:type="sys-img:sysImgDetailsType">
+      <api-level>34</api-level>
+      <extension-level>7</extension-level>
+      <base-extension>true</base-extension>
+      <tag>
+        <id>google-tv</id>
+        <display>Google TV</display>
+      </tag>
+      <abi>arm64-v8a</abi>
+    </type-details>
+    <revision>
+      <major>3</major>
+    </revision>
+    <display-name>Google TV ARM 64 v8a System Image</display-name>
+    <uses-license ref="android-sdk-license"/>
+    <dependencies>
+      <dependency path="emulator">
+        <min-revision>
+          <major>28</major>
+          <minor>1</minor>
+          <micro>6</micro>
+        </min-revision>
+      </dependency>
+    </dependencies>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>869585766</size>
+          <checksum type="sha1">a5ecfa06ee6e4b5d5262d47dffb84136ce1645d1</checksum>
+          <url>arm64-v8a-34_r03.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+<remotePackage path="system-images;android-36;google-tv;x86">
+    <type-details xsi:type="sys-img:sysImgDetailsType">
+      <api-level>36</api-level>
+      <extension-level>17</extension-level>
+      <base-extension>true</base-extension>
+      <tag>
+        <id>google-tv</id>
+        <display>Google TV</display>
+      </tag>
+      <tag>
+        <id>google_apis</id>
+        <display>Google APIs</display>
+      </tag>
+      <abi>x86</abi>
+    </type-details>
+    <revision>
+      <major>4</major>
+    </revision>
+    <display-name>Google TV Intel x86 Atom System Image</display-name>
+    <uses-license ref="android-sdk-license"/>
+    <dependencies>
+      <dependency path="emulator">
+        <min-revision>
+          <major>35</major>
+          <minor>2</minor>
+          <micro>10</micro>
+        </min-revision>
+      </dependency>
+    </dependencies>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>986806652</size>
+          <checksum type="sha1">1918446659ae797e50b1f565421a77aff97e1b4b</checksum>
+          <url>x86-36_r04.zip</url>
+        </complete>
+      </archive>
+    </archives>
+  </remotePackage>
+</sdk:sdk-sys-img>

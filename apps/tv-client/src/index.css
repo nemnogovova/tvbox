@@ -6,8 +6,10 @@
 
 :root {
   color-scheme: dark;
-  /* everything scales with the screen: 1rem ≈ 16px on a 1080p TV */
-  font-size: clamp(12px, 0.84vw, 36px);
+  /* everything scales with the screen: 1rem ≈ 16px on a 1080p TV;
+     --ui-scale is the "interface size" setting (small TV far away / huge TV close by) */
+  --ui-scale: 1;
+  font-size: calc(clamp(12px, 0.84vw, 36px) * var(--ui-scale));
 }
 
 html,
@@ -43,4 +45,12 @@ video::cue {
 
 .label {
   @apply text-[0.8rem] font-bold uppercase tracking-[0.18em] text-fg-dim;
+}
+
+/* second-screen mode on a PC with one screen: TVBox is an ordinary window you can drag */
+.titlebar {
+  -webkit-app-region: drag;
+}
+.titlebar button {
+  -webkit-app-region: no-drag;
 }

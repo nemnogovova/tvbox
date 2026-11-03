@@ -21,12 +21,62 @@ const run = (cmd, cwd = root, env = process.env) => {
 
 // ---------------------------------------------------------------- toolchain
 const env = { ...process.env };
-if (!env.JAVA_HOME) {
-  const candidates = isWin
-    ? ['C:\\Program Files\\Android\\Android Studio\\jbr', 'C:\\Program Files\\Android\\Android Studio\\jre']
-    : ['/opt/android-studio/jbr', '/Applications/Android Studio.app/Contents/jbr/Contents/Home'];
-  const found = candidates.find((p) => fs.existsSync(p));
-  if (found) env.JAVA_HOME = found;
+// Gradle 8.2.1 (Capacitor 6) runs only on Java 17–20: a newer JAVA_HOME (21, 25…) fails with
+// "Unsupported class file major version". Pick a suitable JDK among the installed ones.
+const GRADLE_JAVA = { min: 17, max: 20 };
+/** Major Java version of a JDK folder, from its `release` file ("17.0.1" → 17, "1.8.0" → 8). */
+export function jdkMajor(home) {
+  try {
+    const m = /JAVA_VERSION="([\d.]+)/.exec(fs.readFileSync(path.join(home, 'release'), 'utf-8'));
+    if (!m) return null;
+    const p = m[1].split('.').map(Number);
+    return p[0] === 1 ? p[1] : p[0];
+  } catch {
+    return null;
+  }
+}
+function jdkCandidates() {
+  const list = [];
+  if (process.env.JAVA_HOME) list.push(process.env.JAVA_HOME);
+  const roots = isWin
+    ? [
+        'C:\\Program Files\\Android\\Android Studio\\jbr',
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Android Studio', 'jbr'),
+        'C:\\Program Files\\Eclipse Adoptium',
+        'C:\\Program Files\\Microsoft',
+        'C:\\Program Files\\Java',
+        'C:\\Program Files\\Zulu',
+        'C:\\Program Files\\Amazon Corretto',
+        path.join(os.homedir(), '.jdks'),
+      ]
+    : ['/opt/android-studio/jbr', '/Applications/Android Studio.app/Contents/jbr/Contents/Home', '/usr/lib/jvm', path.join(os.homedir(), '.jdks')];
+  for (const r of roots) {
+    if (!fs.existsSync(r)) continue;
+    if (fs.existsSync(path.join(r, 'release'))) list.push(r);
+    else for (const d of fs.readdirSync(r)) list.push(path.join(r, d));
+  }
+  return list;
+}
+const okJdk = (h) => {
+  const v = jdkMajor(h);
+  return v !== null && v >= GRADLE_JAVA.min && v <= GRADLE_JAVA.max;
+};
+const jdk = jdkCandidates().find(okJdk);
+if (jdk) {
+  if (jdk !== process.env.JAVA_HOME) console.log(`Java для Gradle: ${jdk} (${process.env.JAVA_HOME ? `JAVA_HOME=${process.env.JAVA_HOME} — Java ${jdkMajor(process.env.JAVA_HOME)}` : 'JAVA_HOME не задан, в PATH другая Java'}; Gradle нужна Java ${GRADLE_JAVA.min}–${GRADLE_JAVA.max})`);
+  env.JAVA_HOME = jdk;
+  // Windows spells it "Path": keep the one key the system uses, or the child gets two
+  const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  env[pathKey] = `${path.join(jdk, 'bin')}${path.delimiter}${env[pathKey] || ''}`;
+} else {
+  console.error(`\nНе найдена Java ${GRADLE_JAVA.min}–${GRADLE_JAVA.max} для сборки APK (сейчас JAVA_HOME=${process.env.JAVA_HOME || 'не задан'}, Java ${process.env.JAVA_HOME ? jdkMajor(process.env.JAVA_HOME) : '?'}).`);
+  console.error('Установите JDK 17 (например, Eclipse Temurin 17) — скрипт найдёт её сам.');
+  process.exit(1);
+}
+// `node scripts/build-apk.mjs --check-java` — only show which Java will be used
+if (process.argv.includes('--check-java')) {
+  console.log(`Java ${jdkMajor(jdk)}: ${jdk}`);
+  process.exit(0);
 }
 const sdk =
   env.ANDROID_HOME ||
@@ -46,6 +96,9 @@ fs.mkdirSync(javaDir, { recursive: true });
 for (const f of ['MainActivity.java', 'TvboxNativePlugin.java', 'RemoteService.java']) fs.copyFileSync(path.join(native, f), path.join(javaDir, f));
 fs.copyFileSync(path.join(native, 'AndroidManifest.xml'), path.join(android, 'app', 'src', 'main', 'AndroidManifest.xml'));
 fs.copyFileSync(path.join(native, 'strings.xml'), path.join(android, 'app', 'src', 'main', 'res', 'values', 'strings.xml'));
+// Direct Share target ("На телевизор" in the share sheet)
+fs.mkdirSync(path.join(android, 'app', 'src', 'main', 'res', 'xml'), { recursive: true });
+fs.copyFileSync(path.join(native, 'shortcuts.xml'), path.join(android, 'app', 'src', 'main', 'res', 'xml', 'shortcuts.xml'));
 
 // App icon (legacy PNG icons; Android scales them per density)
 const res = path.join(android, 'app', 'src', 'main', 'res');
@@ -85,7 +138,8 @@ if (!fs.existsSync(keyFile) || !fs.existsSync(keyInfoFile)) {
   console.log(`\nСоздан ключ подписи APK: ${keyFile} — сохраните его, без него не выпустить обновление поверх установленного приложения.`);
 }
 const keyInfo = JSON.parse(fs.readFileSync(keyInfoFile, 'utf-8'));
-const keyPath = keyFile.replace(/\\/g, '/');
+// relative to app/ (app → android → remote-client → apps → repo): an absolute path may hold non-ASCII letters
+const keyPath = path.relative(path.join(android, 'app'), keyFile).replace(/\\/g, '/');
 gradle = gradle.replace(/\n\s*signingConfigs\s*\{[\s\S]*?\n    \}\n/, '\n');
 gradle = gradle.replace(/(\n    buildTypes\s*\{)/, `
     signingConfigs {
@@ -108,7 +162,66 @@ if (!fs.existsSync(localProps) && fs.existsSync(sdk)) {
 }
 
 // ---------------------------------------------------------------- gradle
-run(isWin ? 'gradlew.bat assembleRelease' : './gradlew assembleRelease', android, env);
+// The Android build tools break on non-ASCII paths (C:\\всё\\…). On Windows the repo is then reached
+// through a temporary drive letter (subst), which is a plain ASCII path to the same files.
+let gradleDir = android;
+let substDrive = null;
+if (isWin && /[^\x20-\x7e]/.test(root)) {
+  for (const letter of 'TUVWXYZRSQPON') {
+    if (fs.existsSync(`${letter}:\\`)) continue;
+    try {
+      execFileSync('subst', [`${letter}:`, root], { stdio: 'ignore' });
+      substDrive = `${letter}:`;
+      gradleDir = path.join(`${letter}:\\`, path.relative(root, android));
+      console.log(`Путь проекта содержит не латинские буквы — Android собирается через временный диск ${substDrive}`);
+      break;
+    } catch {
+      // letter taken by something subst can not see: try the next one
+    }
+  }
+}
+const dropSubst = () => {
+  if (!substDrive) return;
+  try {
+    execFileSync('subst', [substDrive, '/d'], { stdio: 'ignore' });
+  } catch {
+    // already gone
+  }
+  substDrive = null;
+};
+process.on('exit', dropSubst);
+const gradleArgs = substDrive || !isWin || !/[^\x20-\x7e]/.test(root) ? '' : ' -Pandroid.overridePathCheck=true';
+const gradlew = isWin ? 'gradlew.bat' : './gradlew';
+/** Stops the Gradle daemons (they keep build files locked) and clears the app's build folder. */
+function resetGradle() {
+  try {
+    execSync(`${gradlew} --stop`, { cwd: gradleDir, stdio: 'ignore', env });
+  } catch {
+    // no daemon running
+  }
+  // the previous failed builds (other paths, other Java) may have left locked leftovers
+  fs.rmSync(path.join(android, 'app', 'build'), { recursive: true, force: true, maxRetries: 8, retryDelay: 700 });
+}
+try {
+  // Daemons of earlier attempts hold files in app/build: AccessDeniedException in dexBuilderRelease
+  resetGradle();
+  try {
+    run(`${gradlew} assembleRelease${gradleArgs}`, gradleDir, env);
+  } catch (e) {
+    // Windows: antivirus / indexer may still hold a file for a moment. One clean retry.
+    console.log('\nGradle не справился — останавливаю его процессы, чищу папку сборки и пробую ещё раз…');
+    resetGradle();
+    run(`${gradlew} assembleRelease${gradleArgs}`, gradleDir, env);
+  }
+} finally {
+  // the daemon would keep the temporary drive busy
+  try {
+    execSync(`${gradlew} --stop`, { cwd: gradleDir, stdio: 'ignore', env });
+  } catch {
+    // ignore
+  }
+  dropSubst();
+}
 
 const apk = path.join(android, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const outDir = path.join(root, 'release');

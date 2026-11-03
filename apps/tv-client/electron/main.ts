@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, powerSaveBlocker, screen, session, type WebContents } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, net, powerSaveBlocker, screen, session, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -20,6 +20,11 @@ import {
   type SignalMessage,
   type TorrentAddPayload,
   type TvSettings,
+  type DisplayMode,
+  type SponsorSkipMode,
+  type PartyState,
+  DEFAULT_SERVER_URL,
+  type TwitchRecent,
 } from '@tvbox/shared';
 import { ConfigStore, dataDir } from './core/config';
 import { TvDatabase } from './core/db';
@@ -27,7 +32,7 @@ import { TmdbClient } from './core/tmdb';
 import { TorrentEngine } from './core/torrents';
 import { Library } from './core/library';
 import { startMediaServer, type MediaServer } from './core/media-server';
-import { SystemVolume, powerAction } from './core/system';
+import { createPlatform } from './platform';
 import { Connection } from './core/connection';
 import { PlayerController } from './core/player';
 import { listDirectory } from './core/filesystem';
@@ -37,12 +42,18 @@ import { Updater } from './core/updater';
 import { Uploads } from './core/uploads';
 import { Previews } from './core/previews';
 import { sendFile } from './core/media-server';
-import { DesktopHelper } from './core/desktop';
 import { AppLauncher } from './core/apps';
 import { CursorHider } from './core/cursor';
 import { CatalogService } from './core/catalog';
 import { IndexerClient } from './core/indexer';
-import type { CastState, RendererReport } from '../src/bridge';
+import { clampScale, describeDisplays, pickPlacement, windowBounds } from './core/display';
+import QRCode from 'qrcode';
+import { SystemMonitor } from './core/monitor';
+import { IptvService, iptvProxyRoute } from './core/iptv';
+import { LOCAL_SERVER, startLocalServer, type LocalServer } from './core/local-server';
+import { AndroidManager, WINDOW_TITLE as ANDROID_WINDOW, defaultRoot as androidRoot } from './core/android';
+import type { IptvPlaylist } from '@tvbox/shared';
+import type { CastState, RendererReport, TvUi } from '../src/bridge';
 
 import { installFileLog } from './core/log';
 
@@ -81,12 +92,53 @@ async function main(): Promise<void> {
   const library = new Library(db, tmdb, () => [...config.value.mediaDirs, config.value.downloadDir]);
   const rendererDir = path.join(__dirname, '..', 'dist');
   const server: MediaServer = await startMediaServer(torrents, fs.existsSync(rendererDir) ? rendererDir : null, 8765);
-  const volume = new SystemVolume();
-  const conn = new Connection(config);
+  // everything that touches the OS goes through the platform adapter (Windows, Linux…)
+  const platform = createPlatform();
+  console.log(`[tv] platform: ${platform.name}${platform.desktop.available ? '' : ` (no desktop control: ${platform.desktop.failure})`}`);
+  const volume = platform.volume;
+  // Local mode: no internet server, this computer is the server for its home network (#17)
+  let localServer: LocalServer | null = null;
+  let localStarting: Promise<void> | null = null;
+  const ensureLocal = async (): Promise<void> => {
+    if (config.value.serverUrl !== LOCAL_SERVER) {
+      const s = localServer;
+      localServer = null;
+      await s?.close().catch(() => undefined);
+      return;
+    }
+    if (localServer) return;
+    localStarting ??= startLocalServer({ dataDir: path.join(dataDir(), 'local-server') })
+      .then((s) => {
+        localServer = s;
+        console.log(`[tv] local server ${s.url}, phones open ${s.publicUrl}`);
+      })
+      .catch((e) => {
+        console.error('[tv] local server failed', e);
+        conn.error = `Не удалось запустить сервер на этом компьютере: ${(e as Error).message}`;
+      })
+      .finally(() => {
+        localStarting = null;
+      });
+    await localStarting;
+  };
+  const conn = new Connection(config, () => (config.value.serverUrl === LOCAL_SERVER ? localServer?.url ?? null : config.value.serverUrl));
+  const startConnection = () => void ensureLocal().then(() => conn.start());
   const youtube = new YouTubeController(() => win, db);
+  youtube.setSponsorMode(config.value.sponsorSkip || 'button');
+  /** Where TVBox is shown: the main screen (appliance) or the TV next to the monitor (second screen). */
+  const placement = () => pickPlacement(screen.getAllDisplays(), screen.getPrimaryDisplay().id, config.value.displayMode, config.value.displayId);
+  const tvDisplay = () => placement().display;
+  /** What the TVBox page needs to draw itself (interface size). */
+  /** Guest jukebox: the QR in the corner of the TV (only while the server can take the guests' songs) */
+  let party: (PartyState & { qr: string }) | null = null;
+  const ui = (): TvUi => ({
+    scale: clampScale(config.value.uiScale ?? 1),
+    windowed: !placement().fullscreen,
+    party: party && conn.status().conn === 'online' ? { url: party.url, code: party.code, qr: party.qr } : null,
+  });
   // YouTube videos in the screensaver play in the TVBox page itself: no ads there either
   session.defaultSession.webRequest.onBeforeRequest({ urls: AD_HOSTS }, (_d, cb) => cb({ cancel: true }));
-  const desktop = new DesktopHelper();
+  const desktop = platform.desktop;
   const catalog = new CatalogService(tmdb, () => library.list());
   const indexer = new IndexerClient(() => config.value.indexer);
   // catalog info of torrents started from the catalog (title, poster, TMDb id)
@@ -98,7 +150,7 @@ async function main(): Promise<void> {
   const previews = new Previews(dataDir(), (n) => uploads.resolve(n));
   /** Size pictures are shown at: the TV's screen in physical pixels (at most 4K). */
   const screenPixels = () => {
-    const d = screen.getPrimaryDisplay();
+    const d = tvDisplay();
     const w = Math.round(d.size.width * d.scaleFactor);
     const h = Math.round(d.size.height * d.scaleFactor);
     const k = Math.min(1, 3840 / Math.max(w, 1), 2160 / Math.max(h, 1));
@@ -116,7 +168,17 @@ async function main(): Promise<void> {
     }
     sendFile(req, res, p);
   });
-  const updater = new Updater(() => config.value.serverUrl);
+  // updates come from the internet server even in local mode, whenever there is internet
+  const updater = new Updater(() => (config.value.serverUrl === LOCAL_SERVER ? DEFAULT_SERVER_URL : config.value.serverUrl));
+  const monitor = new SystemMonitor(dataDir());
+  const iptv = new IptvService(dataDir(), fetch, {
+    get: () => db.getJson<IptvPlaylist[]>('iptv:playlists') || [],
+    set: (list) => db.setJson('iptv:playlists', list),
+  }, {
+    get: () => db.getJson<string>('iptv:country') || null,
+    set: (c) => db.setJson('iptv:country', c),
+  });
+  server.route('/iptv', iptvProxyRoute(server.base));
 
   const player = new PlayerController({
     library,
@@ -133,6 +195,7 @@ async function main(): Promise<void> {
       return next;
     },
     torrentMeta: (id) => torrentMeta.get(id.toLowerCase()),
+    iptv,
   });
 
   // ------------------------------------------------------------------ app launcher
@@ -141,7 +204,7 @@ async function main(): Promise<void> {
     const b = win.getNativeWindowHandle();
     return b.length >= 8 ? b.readBigUInt64LE(0).toString() : b.readUInt32LE(0).toString();
   };
-  let wasFullscreen = true;
+  let wasFullscreen = placement().fullscreen;
   const showTvbox = () => {
     if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
@@ -149,7 +212,7 @@ async function main(): Promise<void> {
     win.show();
     win.focus();
   };
-  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox);
+  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps);
   apps.on('hide-tvbox', () => {
     if (!win || win.isDestroyed() || win.isMinimized()) return;
     // a program goes full screen on the TV: pause what TVBox was playing and step aside
@@ -157,6 +220,34 @@ async function main(): Promise<void> {
     wasFullscreen = win.isFullScreen();
     win.minimize();
   });
+  // ------------------------------------------------------------------ Android (Google TV in the emulator)
+  const androidWindow = async () => (await desktop.windows().catch(() => [])).find((w) => w.title === ANDROID_WINDOW);
+  const android = new AndroidManager({
+    root: androidRoot(),
+    fetch: (url, init) => net.fetch(url, init as RequestInit),
+    get: <T>(k: string) => db.getJson<T>(k),
+    set: (k, v) => db.setJson(k, v),
+    isOnScreen: async () => !!(await androidWindow())?.fg,
+    showWindow: async () => {
+      const w = await androidWindow();
+      if (!w) return false;
+      if (player.isPlaying) void player.control({ type: 'PAUSE' });
+      await apps.focus(w.hwnd);
+      return true;
+    },
+    showTvbox: () => void apps.focus('tvbox'),
+  });
+  android.on('state', (st) => conn.emitEvent(Events.ANDROID_STATE, st));
+  // letters adb can not type (Cyrillic…): the PC clipboard, and scrcpy pastes it into Android
+  android.on('paste', async (text: string) => {
+    const w = await androidWindow();
+    if (!w) return;
+    clipboard.writeText(text);
+    await desktop.focus(w.hwnd);
+    desktop.key('v', ['ctrl']);
+  });
+  /** Android's picture is the program in front */
+  const androidInFront = () => apps.getState().windows.some((w) => w.foreground && w.title === ANDROID_WINDOW);
   apps.on('launching', (a: { name: string; icon?: string }) => send('tv:launching', a));
   apps.on('launched', () => send('tv:launching', null));
   apps.on('launch-failed', (name: string) => {
@@ -209,6 +300,34 @@ async function main(): Promise<void> {
   };
 
   player.notify = (message, kind) => toast(message, kind);
+  // Twitch channels watched here: every phone sees the same "recent" list
+  player.onTwitch = (channel, title) => {
+    const list = (db.getJson<TwitchRecent[]>('twitch:recent') || []).filter((r) => r.channel !== channel);
+    db.setJson('twitch:recent', [{ channel, title: title && title !== channel ? title : undefined, at: Date.now() }, ...list].slice(0, 30));
+  };
+  conn.handle(Events.ANDROID_GET, async () => ok(await android.refresh()));
+  conn.handle(Events.ANDROID_APPS, async () => ok(await android.apps()));
+  conn.handle(Events.ANDROID_INSTALL, (p) => {
+    // long (a gigabyte to download): progress comes as ANDROID_STATE
+    void android.install(p.force === true).then((r) => {
+      if (r.ok) toast('Android установлен — откройте его с пульта', 'info');
+      else if (r.error !== 'cancelled') toast(`Android не установился: ${r.error}`, 'warning');
+    });
+    return ok();
+  });
+  conn.handle(Events.ANDROID_UNINSTALL, () => android.uninstall());
+  conn.handle(Events.ANDROID_HYPERVISOR, () => android.enableHypervisor());
+  conn.handle(Events.ANDROID_OPEN, (p) => android.open({ pkg: typeof p.pkg === 'string' ? p.pkg : undefined, search: typeof p.search === 'string' ? p.search.slice(0, 80) : undefined }));
+  conn.handle(Events.ANDROID_STOP, () => android.stop());
+  conn.handle(Events.ANDROID_KEY, (p) => {
+    const k = String(p.key || '');
+    if (k === 'tvbox') {
+      android.hide();
+      return ok();
+    }
+    return android.key(k) ? ok() : { ok: false, error: 'bad_key' };
+  });
+  conn.handle(Events.TWITCH_RECENT, () => ok(db.getJson<TwitchRecent[]>('twitch:recent') || []));
   library.on('changed', pushCatalog);
   library.on('tmdb-error', (msg: string) => toast(msg, 'error'));
   torrents.on('update', (list) => conn.emitEvent(Events.TORRENTS, list));
@@ -237,7 +356,22 @@ async function main(): Promise<void> {
     }
   });
 
-  conn.on('status', (s) => send('tv:status', s));
+  conn.on('status', (s) => {
+    send('tv:status', s);
+    send('tv:ui', ui());
+    youtube.setPartyQr(ui().party?.qr || null);
+  });
+  conn.handle(Events.PARTY, async (p) => {
+    const st = p && typeof p.code === 'string' && typeof p.url === 'string' ? (p as unknown as PartyState) : null;
+    if (!st) party = null;
+    else if (party?.code !== st.code) {
+      const svg = await QRCode.toString(st.url, { type: 'svg', margin: 1, color: { dark: '#0b0c10', light: '#ffffff' } });
+      party = { ...st, qr: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}` };
+    }
+    send('tv:ui', ui());
+    youtube.setPartyQr(ui().party?.qr || null);
+    return { ok: true };
+  });
   conn.on('online', () => {
     pushAll();
     conn.emitEvent(Events.APPS_STATE, apps.getState());
@@ -251,6 +385,12 @@ async function main(): Promise<void> {
 
   /** D-pad from the remote: YouTube, the program in front, or TVBox's own player. */
   const nav = (key: NavKey): Ack<unknown> => {
+    // Android: its own keys (the remote's "home" still brings TVBox back, like for any program)
+    if (androidInFront() && !win?.isFocused()) {
+      if (key === 'home') android.hide();
+      else android.nav(key);
+      return ok();
+    }
     if (apps.appInFront && !win?.isFocused()) {
       if (key === 'home') {
         void apps.focus('tvbox');
@@ -298,7 +438,8 @@ async function main(): Promise<void> {
     if (cmd.type === 'NAV') return nav(cmd.key);
     if (cmd.type === 'TEXT') {
       const text = String(cmd.text || '').slice(0, 2000);
-      if (apps.appInFront && !win?.isFocused()) desktop.text(text);
+      if (androidInFront() && !win?.isFocused()) void android.text(text);
+      else if (apps.appInFront && !win?.isFocused()) desktop.text(text);
       else if (player.youtubeOpen) youtube.type(text);
       else return { ok: false, error: 'nothing_to_type_into' };
       return ok();
@@ -440,6 +581,21 @@ async function main(): Promise<void> {
     youtubeSignedIn: await youtube.signedIn().catch(() => false),
     indexerStatus: await indexer.status(false),
     version: app.getVersion(),
+    displays: describeDisplays(screen.getAllDisplays(), screen.getPrimaryDisplay().id),
+    server: config.value.serverUrl === LOCAL_SERVER ? { mode: 'local', url: localServer?.publicUrl || '' } : { mode: 'cloud', url: config.value.serverUrl },
+  });
+  // the owner moves the TV between the internet server and "home network only": it shows a new QR
+  conn.handle(Events.TV_SERVER_SET, (p) => {
+    const raw = String(p.url || '').trim();
+    const next = raw === LOCAL_SERVER ? LOCAL_SERVER : raw === 'cloud' ? DEFAULT_SERVER_URL : /^https?:\/\/[^\s]+$/.test(raw) ? raw.replace(/\/$/, '') : '';
+    if (!next) return { ok: false, error: 'bad_url' };
+    if (next === config.value.serverUrl) return ok();
+    // answer first: the connection this request came by is about to close
+    setTimeout(() => {
+      config.update({ serverUrl: next, token: '' });
+      startConnection();
+    }, 400);
+    return ok();
   });
   conn.handle(Events.TV_SETTINGS_GET, async () => ok(await settingsInfo()));
   conn.handle(Events.TV_SETTINGS_UPDATE, async (p) => {
@@ -455,8 +611,15 @@ async function main(): Promise<void> {
       const url = String(ix.url || '').trim().replace(/\/$/, '');
       patch.indexer = url ? { kind: ix.kind === 'prowlarr' ? 'prowlarr' : 'jackett', url: /^https?:\/\//.test(url) ? url : `http://${url}`, apiKey: String(ix.apiKey || '').trim() } : null;
     }
+    if (p.sponsorSkip === 'off' || p.sponsorSkip === 'button' || p.sponsorSkip === 'auto') patch.sponsorSkip = p.sponsorSkip as SponsorSkipMode;
+    if (p.uiScale !== undefined) patch.uiScale = clampScale(p.uiScale);
+    if (p.displayMode === 'appliance' || p.displayMode === 'screen') patch.displayMode = p.displayMode as DisplayMode;
+    if (typeof p.displayId === 'number' && isFinite(p.displayId)) patch.displayId = p.displayId;
     const before = config.settings();
     config.update(patch);
+    if (patch.sponsorSkip) youtube.setSponsorMode(patch.sponsorSkip);
+    if (patch.uiScale !== undefined) send('tv:ui', ui());
+    if (patch.displayMode !== undefined || patch.displayId !== undefined) placeWindow();
     tmdb.configure(config.value.tmdbApiKey, config.value.language);
     if (patch.autostart !== undefined) applyAutostart();
     if (patch.mediaDirs || patch.downloadDir) void library.scan();
@@ -473,7 +636,7 @@ async function main(): Promise<void> {
         app.exit(0);
       } else if (['sleep', 'shutdown', 'reboot'].includes(action)) {
         player.stop();
-        void powerAction(action as Exclude<PowerAction, 'restart-app'>).catch((e) => console.error('[tv] power', e));
+        void platform.power(action as Exclude<PowerAction, 'restart-app'>).catch((e) => console.error('[tv] power', e));
       }
     }, 400);
     return ok();
@@ -530,7 +693,7 @@ async function main(): Promise<void> {
   // touchpad & keyboard from the remote (no acks, high frequency)
   let inputWarnedAt = 0;
   const mouseScale = () => {
-    const d = screen.getPrimaryDisplay();
+    const d = tvDisplay();
     return Math.max(1, (d.size.width * d.scaleFactor) / 1280);
   };
   conn.handle(Events.INPUT, (p) => {
@@ -666,6 +829,38 @@ async function main(): Promise<void> {
     return ok(music.cacheInfo());
   });
 
+  // ---- TV channels
+  conn.handle(Events.IPTV_BROWSE, async (p) => {
+    try {
+      return ok(await iptv.browse(p as never, config.value.language));
+    } catch (e) {
+      return fail0(e);
+    }
+  });
+  conn.handle(Events.IPTV_PLAYLIST_ADD, async (p) => {
+    try {
+      return ok(await iptv.addPlaylist(String(p.url || ''), typeof p.name === 'string' ? p.name : undefined));
+    } catch (e) {
+      return fail0(e);
+    }
+  });
+  conn.handle(Events.IPTV_PLAYLIST_REMOVE, (p) => {
+    iptv.removePlaylist(String(p.id || ''));
+    return ok();
+  });
+
+  // ---- system monitor (owner)
+  conn.handle(Events.SYSTEM_STATS, async () => {
+    // TVBox's own helper processes (renderers, GPU) are never offered for closing
+    monitor.addOwnPids(app.getAppMetrics().map((m) => m.pid));
+    return ok(await monitor.stats());
+  });
+  conn.handle(Events.SYSTEM_KILL, (p) => {
+    const r = monitor.kill(Number(p.pid), typeof p.name === 'string' ? p.name : undefined);
+    if (r.ok) console.log(`[tv] closed process ${p.pid} (${p.name || '?'}) from the remote`);
+    return r;
+  });
+
   // ---- uploads (screensaver media)
   conn.handle(Events.UPLOAD_BEGIN, (p) => {
     try {
@@ -705,11 +900,21 @@ async function main(): Promise<void> {
   ipcMain.handle('tv:catalog', () => library.list());
   ipcMain.handle('tv:idle', () => getIdle());
   ipcMain.handle('tv:ice', () => conn.iceServers());
+  ipcMain.handle('tv:ui', () => ui());
+  ipcMain.on('tv:window', (_e, a: string) => {
+    if (!win || win.isDestroyed() || win.isFullScreen()) return;
+    if (a === 'minimize') win.minimize();
+    else if (a === 'maximize') (win.isMaximized() ? win.unmaximize() : win.maximize());
+    else if (a === 'close') app.quit();
+  });
   ipcMain.handle('tv:setServer', (_e, url: string) => {
     const u = String(url || '').trim();
     if (u) {
-      config.update({ serverUrl: /^https?:\/\//.test(u) ? u : `https://${u}`, token: '' });
-      conn.start();
+      const next = u === LOCAL_SERVER ? LOCAL_SERVER : u === 'cloud' ? DEFAULT_SERVER_URL : /^https?:\/\//.test(u) ? u : `https://${u}`;
+      if (next !== config.value.serverUrl) {
+        config.update({ serverUrl: next, token: '' });
+        startConnection();
+      }
     }
     return conn.status();
   });
@@ -746,14 +951,32 @@ async function main(): Promise<void> {
   });
 
   // ------------------------------------------------------------------ window
+  /** Move the window to its screen (mode changed, the TV was plugged in or out). */
+  const placeWindow = () => {
+    if (!win || win.isDestroyed()) return;
+    const { display, fullscreen } = placement();
+    const target = fullscreen ? display.bounds : windowBounds(display);
+    const b = win.getBounds();
+    const here = b.x >= display.bounds.x && b.x < display.bounds.x + display.bounds.width && b.y >= display.bounds.y && b.y < display.bounds.y + display.bounds.height;
+    send('tv:ui', ui());
+    if (here && win.isFullScreen() === fullscreen) return;
+    wasFullscreen = fullscreen;
+    if (win.isFullScreen()) win.setFullScreen(false);
+    win.setBounds(target);
+    if (fullscreen) setTimeout(() => win && !win.isDestroyed() && win.setFullScreen(true), 150);
+  };
+  screen.on('display-added', () => setTimeout(placeWindow, 800));
+  screen.on('display-removed', () => setTimeout(placeWindow, 800));
+
   const createWindow = () => {
-    const display = screen.getPrimaryDisplay();
+    const { display, fullscreen } = placement();
+    const bounds = fullscreen ? display.bounds : windowBounds(display);
     win = new BrowserWindow({
-      x: display.bounds.x,
-      y: display.bounds.y,
-      width: display.bounds.width,
-      height: display.bounds.height,
-      fullscreen: true,
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      fullscreen,
       frame: false,
       autoHideMenuBar: true,
       backgroundColor: '#05060a',
@@ -793,12 +1016,17 @@ async function main(): Promise<void> {
   });
 
   // ------------------------------------------------------------------ start
-  conn.start();
+  startConnection();
   apps.start();
   cursor.start();
   torrents.restore();
   void library.scan();
   setTimeout(() => void prepareIdleMedia(), 15_000);
+  // channels: own playlists and the open list are ready before anyone opens the page
+  setTimeout(() => {
+    void iptv.loadPlaylists();
+    void iptv.ensureOpen();
+  }, 30_000);
   void volume.refresh().then(() => player.emit('state', player.state()));
   setInterval(() => {
     const before = { ...volume.state };
@@ -807,6 +1035,12 @@ async function main(): Promise<void> {
     });
   }, 4000);
   setInterval(() => void library.scan(), 15 * 60 * 1000);
+  // the disk is full / memory is gone: the owner hears it on the phone, not when things break
+  setInterval(() => {
+    void monitor.quickCheck().then((list) => {
+      for (const w of list) conn.emitEvent(Events.TOAST, { message: `${w.text} · Ещё → Телевизор → Состояние компьютера`, kind: 'warning' });
+    });
+  }, 5 * 60 * 1000);
   // Updates install by themselves as soon as the TV is idle: the TV client must keep up with the
   // server and the remotes (a stale TV ignores new commands from an updated remote).
   const tryAutoUpdate = async () => {
@@ -830,7 +1064,11 @@ async function main(): Promise<void> {
     e.preventDefault();
     player.stop();
     conn.stop();
+    android.dispose();
+    void localServer?.close();
     cursor.stop();
+    monitor.dispose();
+    iptv.dispose();
     apps.dispose();
     volume.dispose();
     server.close();

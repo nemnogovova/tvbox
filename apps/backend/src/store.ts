@@ -53,6 +53,8 @@ interface StoreData {
   registration: RegistrationMode;
   /** The home created from a single-TV installation (TV tokens issued before homes existed belong to it) */
   legacyHomeId?: string;
+  /** Twitch application keys set by the server admin from the remote (.env TWITCH_* wins) */
+  twitch?: { clientId: string; clientSecret: string };
 }
 
 /** TVBox ≤ 3.1: one TV, accounts with a global role. */
@@ -134,6 +136,10 @@ export class JsonStore {
         })),
         registration: regs.includes(parsed.registration as RegistrationMode) ? (parsed.registration as RegistrationMode) : 'approval',
         legacyHomeId: typeof parsed.legacyHomeId === 'string' ? parsed.legacyHomeId : undefined,
+        twitch:
+          parsed.twitch && typeof parsed.twitch.clientId === 'string' && typeof parsed.twitch.clientSecret === 'string'
+            ? { clientId: parsed.twitch.clientId, clientSecret: parsed.twitch.clientSecret }
+            : undefined,
       };
     }
     const migrated = this.migrateV1(parsed);
@@ -224,6 +230,16 @@ export class JsonStore {
 
   get registration(): RegistrationMode {
     return this.data.registration;
+  }
+
+  get twitchKeys(): { clientId: string; clientSecret: string } | null {
+    return this.data.twitch || null;
+  }
+
+  setTwitchKeys(keys: { clientId: string; clientSecret: string } | null): void {
+    if (keys) this.data.twitch = keys;
+    else delete this.data.twitch;
+    this.persist();
   }
 
   setRegistration(mode: RegistrationMode): void {

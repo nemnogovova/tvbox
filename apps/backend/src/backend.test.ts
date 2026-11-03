@@ -696,6 +696,156 @@ describe('REST control (Android background service)', () => {
   });
 });
 
+describe('guest jukebox (party mode)', () => {
+  type Cmd = { type: string; request?: { source: string; url?: string; track?: { title: string } }; by?: string; _meta?: unknown };
+  /** A TV that answers commands and keeps a queue like the real one */
+  async function partyTv() {
+    const tv = await pairedTv();
+    const cmds: Cmd[] = [];
+    const queue: { id: string; title: string; by?: string }[] = [];
+    tv.on(Events.CONTROL, (cmd: Cmd, ack: (r: unknown) => void) => {
+      cmds.push(cmd);
+      if (cmd.type === 'QUEUE_ADD') {
+        queue.push({ id: String(queue.length + 1), title: cmd.request?.track?.title || 'YouTube', by: cmd.by });
+        tv.emit(Events.PLAYER_STATE, { source: 'youtube', status: 'playing', title: 'Now', queue, updatedAt: Date.now() });
+      }
+      ack({ ok: true });
+    });
+    tv.on(Events.MUSIC_SOURCES, (_p: unknown, ack: (r: unknown) => void) => ack({ ok: true, data: [{ id: 'jf' }] }));
+    tv.on(Events.MUSIC_SEARCH, (p: { query: string }, ack: (r: unknown) => void) =>
+      ack({ ok: true, data: { tracks: Array.from({ length: 40 }, (_, i) => ({ id: `jf:${i}`, sourceId: 'jf', itemId: String(i), title: `${p.query} ${i}` })), albums: [{ id: 'x' }] } }),
+    );
+    return { tv, cmds };
+  }
+  const http = () => request(srv.httpServer);
+  const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+  it('owner turns it on: the TV gets the QR, guests add YouTube links without an account', async () => {
+    const { tv, cmds } = await partyTv();
+    const { s: owner } = await remote('g-owner');
+    expect((await http().get('/api/party/ABCDEF')).status).toBe(404);
+
+    const shown = next<{ code: string; url: string } | null>(tv, Events.PARTY);
+    const on = await emitAck<{ ok: boolean; data: { code: string; url: string } }>(owner, Events.PARTY_SET, { on: true });
+    expect(on.ok).toBe(true);
+    const party = await shown;
+    expect(party?.url).toBe(`https://tv.example.com/party/${on.data.code}`);
+
+    const info = await http().get(`/api/party/${on.data.code.toLowerCase()}`);
+    expect(info.status).toBe(200);
+    expect(info.body.data).toMatchObject({ homeName: 'Дом', tvOnline: true, music: true, queue: [] });
+
+    const add = await http().post(`/api/party/${on.data.code}/add`).send({ name: ' Петя <b> ', guest: 'g1', url: 'https://youtu.be/dQw4w9WgXcQ?t=5' });
+    expect(add.body).toEqual({ ok: true });
+    const q = cmds.find((c) => c.type === 'QUEUE_ADD')!;
+    expect(q.request).toEqual({ source: 'youtube', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+    expect(q.by).toBe('Петя b');
+    await wait();
+    const after = await http().get(`/api/party/${on.data.code}`);
+    expect(after.body.data.queue).toEqual([{ id: '1', title: 'YouTube', by: 'Петя b' }]);
+  });
+
+  it('accepts only YouTube links and music tracks, never other commands', async () => {
+    const { cmds } = await partyTv();
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    const url = `/api/party/${data.code}/add`;
+    expect((await http().post(url).send({ name: 'A', guest: 'a1', url: 'https://evil.example.com/x.mp4' })).body.error).toBe('youtube_only');
+    expect((await http().post(url).send({ name: 'A', guest: 'a2', url: 'https://www.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG' })).body.error).toBe('playlist_not_allowed');
+    expect((await http().post(url).send({ name: 'A', guest: 'a3', type: 'STOP' })).status).toBe(400);
+    expect((await http().post(url).send({ name: 'A', guest: 'a4', track: { sourceId: '../x', itemId: '1', title: 'x' } })).body.error).toBe('bad_track');
+    const ok = await http().post(url).send({ name: 'A', guest: 'a5', track: { sourceId: 'jf', itemId: '42', title: 'Song', artist: 'Band', path: 'C:\\secret', extra: { x: 1 } } });
+    expect(ok.body.ok).toBe(true);
+    const sent = cmds.filter((c) => c.type !== 'QUEUE_ADD');
+    expect(sent).toEqual([]);
+    const track = cmds[0].request!.track as Record<string, unknown>;
+    expect(track).toMatchObject({ id: 'jf:42', sourceId: 'jf', itemId: '42', title: 'Song', artist: 'Band' });
+    expect(track.path).toBeUndefined();
+    expect(track.extra).toBeUndefined();
+  });
+
+  it('throttles each guest and caps their songs in the queue', async () => {
+    await partyTv();
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    const url = `/api/party/${data.code}/add`;
+    const yt = (n: number) => `https://youtu.be/abcdefghi${String(n).padStart(2, '0')}`;
+    // three in a row from the search are fine, the fourth right away is not
+    for (let i = 1; i <= 3; i++) expect((await http().post(url).send({ name: 'Оля', guest: 'o', url: yt(i) })).body.ok).toBe(true);
+    const fast = await http().post(url).send({ name: 'Оля', guest: 'o', url: yt(4) });
+    expect(fast.status).toBe(429);
+    expect(fast.body.error).toBe('too_fast');
+    // other guests are not slowed down by Оля
+    for (let i = 0; i < 2; i++) {
+      expect((await http().post(url).send({ name: 'Оля', guest: `o${i}`, url: yt(10 + i) })).body.ok).toBe(true);
+      await wait(20);
+    }
+    // five of Оля's songs are waiting: the sixth has to wait for one of them to play
+    await wait();
+    const limit = await http().post(url).send({ name: 'Оля', guest: 'o9', url: yt(30) });
+    expect(limit.body.error).toBe('guest_limit');
+    expect((await http().post(url).send({ name: 'Ваня', guest: 'v', url: yt(31) })).body.ok).toBe(true);
+  });
+
+  it('music search goes to the TV and returns tracks only', async () => {
+    await partyTv();
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    const r = await http().get(`/api/party/${data.code}/search`).query({ q: 'Пикник', guest: 's' });
+    expect(r.body.ok).toBe(true);
+    expect(r.body.data).toHaveLength(30);
+    expect(r.body.data[0]).toMatchObject({ title: 'Пикник 0' });
+    expect((await http().get(`/api/party/${data.code}/search`).query({ q: 'x', guest: 's2' })).body.data).toEqual([]);
+  });
+
+  it('only owners switch it, turning it off closes the page at once', async () => {
+    const tv = await pairedTv();
+    const { s: guest } = await remote('g-guest');
+    expect((await emitAck<{ ok: boolean; error: string }>(guest, Events.PARTY_SET, { on: true })).error).toBe('forbidden');
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    // turning it on twice keeps the same code (the QR on the TV stays valid)
+    const again = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    expect(again.data.code).toBe(data.code);
+    const hidden = next<unknown>(tv, Events.PARTY);
+    const off = await emitAck<{ ok: boolean; data: unknown }>(owner, Events.PARTY_SET, { on: false });
+    expect(off).toEqual({ ok: true, data: null });
+    expect(await hidden).toBeNull();
+    expect((await http().get(`/api/party/${data.code}`)).status).toBe(404);
+    expect((await http().post(`/api/party/${data.code}/add`).send({ name: 'x', url: 'https://youtu.be/dQw4w9WgXcQ' })).status).toBe(404);
+  });
+
+  it('the TV gets the QR again after reconnecting; remotes see it in SYNC', async () => {
+    await pairedTv();
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    const { sync } = await remote('g-guest');
+    expect(sync.party?.code).toBe(data.code);
+  });
+
+  it('system monitor: owner only, guests cannot look or close programs', async () => {
+    const tv = await pairedTv();
+    tv.on(Events.SYSTEM_STATS, (_p: unknown, ack: (r: unknown) => void) => ack({ ok: true, data: { cpu: { load: 5 } } }));
+    tv.on(Events.SYSTEM_KILL, (p: { pid: number }, ack: (r: unknown) => void) => ack({ ok: true, data: p.pid }));
+    const { s: guest } = await remote('g-guest');
+    expect((await emitAck<{ error: string }>(guest, Events.SYSTEM_STATS, {})).error).toBe('forbidden');
+    expect((await emitAck<{ error: string }>(guest, Events.SYSTEM_KILL, { pid: 1 })).error).toBe('forbidden');
+    const { s: owner } = await remote('g-owner');
+    expect(await emitAck(owner, Events.SYSTEM_STATS, {})).toEqual({ ok: true, data: { cpu: { load: 5 } } });
+    expect(await emitAck(owner, Events.SYSTEM_KILL, { pid: 77 })).toEqual({ ok: true, data: 77 });
+  });
+
+  it('a TV that is off: the page says so, songs are not accepted', async () => {
+    const tv = await pairedTv();
+    const { s: owner } = await remote('g-owner');
+    const { data } = await emitAck<{ data: { code: string } }>(owner, Events.PARTY_SET, { on: true });
+    tv.close();
+    await wait(100);
+    expect((await http().get(`/api/party/${data.code}`)).body.data.tvOnline).toBe(false);
+    expect((await http().post(`/api/party/${data.code}/add`).send({ name: 'x', url: 'https://youtu.be/dQw4w9WgXcQ' })).body.error).toBe('tv_offline');
+  });
+});
+
 describe('releases', () => {
   it('accepts uploads with the release token and serves downloads', async () => {
     const body = Buffer.alloc(4096, 7);
@@ -720,5 +870,68 @@ describe('releases', () => {
     // a newer build replaces the old file
     await request(srv.httpServer).post('/api/releases/android?version=2.1.1&file=TVBox-Remote-2.1.1.apk').set('Authorization', 'Bearer rel-token').send(body);
     expect(fs.readdirSync(path.join(dir, 'releases', 'android'))).toEqual(['TVBox-Remote-2.1.1.apk']);
+  });
+});
+
+describe('twitch (official Helix API through the server)', () => {
+  it('admin connects keys; signed-in users search, see popular and live channels', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tvbox-twitch-'));
+    const calls: string[] = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      calls.push(String(url));
+      if (String(url).startsWith('https://id.twitch.tv/oauth2/token')) {
+        const body = String(init?.body || '');
+        return body.includes('client_secret=goodsecret0000000000000000000')
+          ? new Response(JSON.stringify({ access_token: 'app-token', expires_in: 5000000 }))
+          : new Response('{"status":403}', { status: 403 });
+      }
+      const h = new Headers(init?.headers);
+      if (h.get('Authorization') !== 'Bearer app-token') return new Response('', { status: 401 });
+      if (String(url).includes('/search/channels'))
+        return new Response(JSON.stringify({ data: [
+          { broadcaster_login: 'sleepy', display_name: 'Sleepy', is_live: false, title: '', game_name: '', thumbnail_url: 'a.png' },
+          { broadcaster_login: 'lofigirl', display_name: 'Lofi Girl', is_live: true, title: 'beats', game_name: 'Music', thumbnail_url: 'b.png' },
+        ] }));
+      if (String(url).includes('/streams'))
+        return new Response(JSON.stringify({ data: [{ user_login: 'lofigirl', user_name: 'Lofi Girl', title: 'beats to relax', game_name: 'Music', viewer_count: 12000, thumbnail_url: 'https://x/{width}x{height}.jpg' }] }));
+      if (String(url).includes('/users'))
+        return new Response(JSON.stringify({ data: [{ login: 'lofigirl', display_name: 'Lofi Girl', profile_image_url: 'l.png' }, { login: 'sleepy', display_name: 'Sleepy', profile_image_url: 's.png' }] }));
+      return new Response('', { status: 404 });
+    }) as typeof fetch;
+    const s2 = createServer({ ...env(), GOOGLE_CLIENT_ID: '', OWNER_EMAIL: '', DATA_DIR: d }, { fetch: fake });
+    const admin = (await request(s2.httpServer).post('/api/auth/register').send({ username: 'admin', password: '0000' })).body.token as string;
+    s2.store.setRegistration('open');
+    const user = (await request(s2.httpServer).post('/api/auth/register').send({ username: 'kid', password: '0000' })).body.token as string;
+    const get = (p: string, t = admin) => request(s2.httpServer).get(p).set('Authorization', `Bearer ${t}`);
+
+    expect((await request(s2.httpServer).get('/api/twitch/status')).status).toBe(401);
+    expect((await get('/api/twitch/status')).body.data).toEqual({ configured: false, fromEnv: false, canSetKeys: true });
+    expect((await get('/api/twitch/search?q=lofi')).status).toBe(404);
+    // only the admin sets keys; wrong ones are refused before saving
+    expect((await request(s2.httpServer).post('/api/twitch/keys').set('Authorization', `Bearer ${user}`).send({ clientId: 'a'.repeat(30), clientSecret: 'b'.repeat(30) })).status).toBe(403);
+    expect((await request(s2.httpServer).post('/api/twitch/keys').set('Authorization', `Bearer ${admin}`).send({ clientId: 'a'.repeat(30), clientSecret: 'b'.repeat(30) })).body.error).toBe('twitch_bad_keys');
+    const saved = await request(s2.httpServer).post('/api/twitch/keys').set('Authorization', `Bearer ${admin}`).send({ clientId: 'clientid00000000000000000000', clientSecret: 'goodsecret0000000000000000000' });
+    expect(saved.body).toEqual({ ok: true });
+    expect((await get('/api/twitch/status', user)).body.data).toMatchObject({ configured: true, canSetKeys: false });
+
+    const found = (await get('/api/twitch/search?q=lofi', user)).body.data;
+    expect(found.map((c: { login: string }) => c.login)).toEqual(['lofigirl', 'sleepy']);
+    expect(found[0]).toMatchObject({ live: true, viewers: 12000, image: 'https://x/640x360.jpg' });
+    expect((await get('/api/twitch/top?lang=ru', user)).body.data[0]).toMatchObject({ login: 'lofigirl', live: true });
+    const live = (await get('/api/twitch/live?logins=lofigirl,sleepy,bad%20name', user)).body.data;
+    expect(live).toEqual([
+      expect.objectContaining({ login: 'lofigirl', live: true, avatar: 'l.png' }),
+      expect.objectContaining({ login: 'sleepy', live: false, avatar: 's.png' }),
+    ]);
+    // answers are cached: the same search does not go to Twitch again
+    const before = calls.length;
+    await get('/api/twitch/search?q=lofi', user);
+    expect(calls.length).toBe(before);
+    // keys survive a restart
+    await s2.close();
+    const s3 = createServer({ ...env(), GOOGLE_CLIENT_ID: '', OWNER_EMAIL: '', DATA_DIR: d }, { fetch: fake });
+    expect((await request(s3.httpServer).get('/api/twitch/status').set('Authorization', `Bearer ${user}`)).body.data.configured).toBe(true);
+    await s3.close();
+    fs.rmSync(d, { recursive: true, force: true });
   });
 });

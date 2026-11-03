@@ -15,6 +15,8 @@ interface TvboxNativePlugin {
   addListener(event: 'volumeButton', cb: (e: VolumeButtonEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'incoming', cb: (e: IncomingLinkEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'backButton', cb: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'updateProgress', cb: (e: { loaded: number; total: number }) => void): Promise<PluginListenerHandle>;
+  installUpdate(options: { url: string; version: string }): Promise<{ status: 'installer' | 'permission' }>;
   minimize(): Promise<void>;
   haptic(options: { kind: string }): Promise<void>;
   openExternal(options: { url: string }): Promise<void>;
@@ -29,7 +31,7 @@ const Native = registerPlugin<TvboxNativePlugin>('TvboxNative');
 
 export const isNative = (): boolean => Capacitor.isNativePlatform();
 
-function listen<E>(event: 'volumeButton' | 'incoming' | 'backButton', cb: (e: E) => void): () => void {
+function listen<E>(event: 'volumeButton' | 'incoming' | 'backButton' | 'updateProgress', cb: (e: E) => void): () => void {
   if (!isNative()) return () => {};
   let removed = false;
   let handle: PluginListenerHandle | null = null;
@@ -127,5 +129,30 @@ export async function nativeHaptic(kind: string): Promise<boolean> {
   } catch {
     nativeHapticMissing = true;
     return false;
+  }
+}
+
+export type UpdateResult = 'installer' | 'permission' | 'browser';
+
+/**
+ * Downloads the new APK inside the app and opens the system installer (APK ≥ 3.3.2).
+ * 'permission' — Android first asks to allow installs from TVBox; the user comes back and taps again.
+ * Older APKs (no such method) fall back to the browser download.
+ */
+export async function installAppUpdate(url: string, version: string, onProgress?: (share: number) => void): Promise<UpdateResult> {
+  const stop = onProgress ? listen<{ loaded: number; total: number }>('updateProgress', (e) => onProgress(e.total > 0 ? e.loaded / e.total : 0)) : () => {};
+  try {
+    const r = await Native.installUpdate({ url, version });
+    return r.status;
+  } catch (e) {
+    const msg = String((e as Error)?.message || e);
+    // the method is missing in this APK: the old way
+    if (/not implemented|not available|unimplemented/i.test(msg)) {
+      await openExternal(url);
+      return 'browser';
+    }
+    throw new Error(msg);
+  } finally {
+    stop();
   }
 }

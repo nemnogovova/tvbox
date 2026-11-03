@@ -30,7 +30,8 @@ export function useNow(intervalMs = 1000): Date {
 
 const inProgress = (m: MediaItem) => !!m.position && !!m.duration && m.position > 30 && m.position < m.duration * 0.92;
 
-export function Home({ idle, catalog, status }: { idle: IdleSettings; catalog: MediaItem[]; status: TvStatus }) {
+/** party: the guest jukebox is on — the remote's QR widget shows the jukebox QR instead */
+export function Home({ idle, catalog, status, party }: { idle: IdleSettings; catalog: MediaItem[]; status: TvStatus; party?: { qr: string; code: string } | null }) {
   const widgets = idle.widgets.filter((w) => w.enabled);
   const backdrop = useMemo(() => {
     const withArt = catalog.filter((m) => m.backdrop);
@@ -52,7 +53,7 @@ export function Home({ idle, catalog, status }: { idle: IdleSettings; catalog: M
       >
         {widgets.map((w) => (
           <div key={w.id} className="widget min-h-0 min-w-0 animate-rise" style={{ gridColumn: `span ${Math.min(12, w.w)}`, gridRow: `span ${Math.max(1, Math.min(6, w.h))}` }}>
-            <Widget w={w} idle={idle} catalog={catalog} status={status} />
+            <Widget w={w} idle={idle} catalog={catalog} status={status} party={party} />
           </div>
         ))}
       </div>
@@ -81,14 +82,21 @@ export function Ambient({ image, custom }: { image?: string; custom?: boolean })
 function ConnChip({ status }: { status: TvStatus }) {
   if (status.conn === 'online') return null;
   const text = status.conn === 'replaced' ? 'Подключён другой телевизор' : status.conn === 'connecting' ? 'Подключение к серверу…' : 'Нет связи с сервером';
+  // the internet server is gone: the TV can serve the remote itself to the home network
+  const offerLocal = status.conn === 'offline' && !status.local;
   return (
     <div className="absolute bottom-[2vh] left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-full bg-black/60 px-6 py-3 text-[1.1rem] text-fg-muted backdrop-blur">
       <span className="h-3 w-3 animate-pulse-dot rounded-full bg-warn" /> {text}
+      {offerLocal && (
+        <button className="ml-2 rounded-full bg-white/10 px-4 py-1 text-fg hover:bg-white/20" onClick={() => void window.tvbox.setServerUrl('local')}>
+          Работать без интернета
+        </button>
+      )}
     </div>
   );
 }
 
-function Widget({ w, idle, catalog, status }: { w: WidgetConfig; idle: IdleSettings; catalog: MediaItem[]; status: TvStatus }) {
+function Widget({ w, idle, catalog, status, party }: { w: WidgetConfig; idle: IdleSettings; catalog: MediaItem[]; status: TvStatus; party?: { qr: string; code: string } | null }) {
   switch (w.type) {
     case 'clock':
       return <ClockWidget />;
@@ -99,7 +107,7 @@ function Widget({ w, idle, catalog, status }: { w: WidgetConfig; idle: IdleSetti
     case 'recent':
       return <PosterRow title="Недавно добавленные" items={recentUnique(catalog)} empty="Медиатека пока пуста — скачайте что-нибудь с пульта" />;
     case 'qr':
-      return <QrWidget url={status.publicUrl} />;
+      return party ? <PartyQrWidget party={party} /> : <QrWidget url={status.publicUrl} />;
     case 'api':
       return <ApiWidget w={w} />;
     case 'custom':
@@ -326,6 +334,18 @@ function PosterRow({ title, items, wide, empty }: { title: string; items: MediaI
         </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Guest jukebox: the same place as the remote's QR, so nothing on the screen is covered. */
+function PartyQrWidget({ party }: { party: { qr: string; code: string } }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-[1.2vh] p-[1.4vw] text-center">
+      <img src={party.qr} alt="" className="aspect-square min-h-0 w-auto flex-1 rounded-2xl bg-white" />
+      <div className="text-[1.1rem] font-semibold leading-tight">
+        <span className="text-ember">Джукбокс</span> · добавьте свою песню
+      </div>
     </div>
   );
 }

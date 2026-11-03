@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Server, WifiOff } from 'lucide-react';
+import { Home as HomeIcon, Server, WifiOff } from 'lucide-react';
 import type { TvStatus } from '../bridge';
 import { Ambient, useNow } from './Home';
 
 export function Pairing({ status }: { status: TvStatus }) {
   const [qr, setQr] = useState('');
   const [editing, setEditing] = useState(false);
-  const [url, setUrl] = useState(status.serverUrl);
+  const [url, setUrl] = useState(status.local ? '' : status.serverUrl);
   const now = useNow();
   const p = status.pairing;
 
@@ -17,12 +17,14 @@ export function Pairing({ status }: { status: TvStatus }) {
   }, [p?.url]);
 
   const left = p ? Math.max(0, Math.round((p.expiresAt - now.getTime()) / 1000)) : 0;
-  let host = status.serverUrl;
+  const local = !!status.local;
+  let host = local ? status.publicUrl : status.serverUrl;
   try {
-    host = new URL(status.serverUrl).host;
+    host = new URL(host).host;
   } catch {
     // keep
   }
+  const setServer = (u: string) => void window.tvbox.setServerUrl(u).then(() => setEditing(false));
 
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden">
@@ -39,20 +41,28 @@ export function Pairing({ status }: { status: TvStatus }) {
               <Step n={1} /> Наведите камеру телефона на QR-код
             </li>
             <li className="flex gap-5">
-              <Step n={2} /> Войдите в свой аккаунт TVBox
+              <Step n={2} /> {local ? 'Войдите или создайте аккаунт — первый аккаунт станет хозяином' : 'Войдите в свой аккаунт TVBox'}
             </li>
             <li className="flex gap-5">
               <Step n={3} /> Нажмите «Подключить» — телевизор станет вашим
             </li>
           </ol>
-          <div className="mt-[5vh] flex items-center gap-3 text-[1.2rem] text-fg-dim">
+          {local && (
+            <p className="mt-[3vh] flex items-center gap-3 text-[1.25rem] text-fg-muted">
+              <HomeIcon size={22} className="shrink-0 text-ember" />
+              {/^127\.|^localhost/.test(host)
+                ? 'Этот компьютер не подключён к домашней сети: подключите его к роутеру по Wi-Fi или кабелю'
+                : 'Без интернета: телефон должен быть в той же Wi-Fi сети, что и этот компьютер'}
+            </p>
+          )}
+          <div className="mt-[4vh] flex flex-wrap items-center gap-x-6 gap-y-2 text-[1.2rem] text-fg-dim">
             <Server size={20} />
             {editing ? (
               <form
                 className="flex gap-3"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void window.tvbox.setServerUrl(url).then(() => setEditing(false));
+                  if (url.trim()) setServer(url);
                 }}
               >
                 <input
@@ -64,9 +74,16 @@ export function Pairing({ status }: { status: TvStatus }) {
                 <button className="rounded-xl bg-ember px-5 py-2 font-bold text-ink-950">OK</button>
               </form>
             ) : (
-              <button onClick={() => setEditing(true)} className="hover:text-fg-muted">
-                Сервер: {host} · изменить
-              </button>
+              <>
+                <button onClick={() => (local ? setServer('cloud') : setEditing(true))} className="hover:text-fg-muted">
+                  {local ? 'Подключить к серверу в интернете' : `Сервер: ${host} · изменить`}
+                </button>
+                {!local && (
+                  <button onClick={() => setServer('local')} className="hover:text-fg-muted">
+                    · Работать без интернета
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -92,6 +109,11 @@ export function Pairing({ status }: { status: TvStatus }) {
               )}
               <div className="text-[2rem] font-bold">{status.conn === 'connecting' ? 'Подключаемся к серверу…' : 'Нет связи с сервером'}</div>
               {status.error && <div className="text-[1.3rem] text-fg-dim">{status.error}</div>}
+              {status.conn === 'offline' && !local && (
+                <button onClick={() => setServer('local')} className="mt-2 rounded-2xl bg-ember px-7 py-3 text-[1.3rem] font-bold text-ink-950">
+                  Работать без интернета
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -6,6 +6,7 @@ export * from './roles';
 export * from './torrent-parse';
 export * from './release-parse';
 export * from './util';
+export * from './sponsor';
 
 export const APP_NAME = 'TVBox';
 /**
@@ -14,6 +15,8 @@ export const APP_NAME = 'TVBox';
  *   1 – TVBox 3.0
  *   2 – catalog, app launcher, touchpad, YouTube TV
  *   3 – homes: several isolated TVs with their own people on one server
+ *   4 – guest jukebox (party mode), system monitor
+ *   5 – TV server switch (no-internet mode), Twitch, Android
  */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 5;
 export const DEFAULT_SERVER_URL = 'https://tv.nemnogovova.com';

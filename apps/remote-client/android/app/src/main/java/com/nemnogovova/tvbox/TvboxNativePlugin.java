@@ -262,6 +262,129 @@ public class TvboxNativePlugin extends Plugin {
         call.resolve();
     }
 
+    private static volatile boolean downloading = false;
+
+    /**
+     * Downloads the new APK inside the app and opens the system installer on it. Through the browser
+     * it hung on some phones (Samsung: endless "downloading", the installer never opened).
+     * Progress → "updateProgress" events {loaded, total}. Resolves {status}:
+     *   "installer"   — the system installer is on screen
+     *   "permission"  — Android asks to allow installing from TVBox first (settings opened); call again after
+     */
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        final String url = call.getString("url");
+        final String version = call.getString("version", "new");
+        if (url == null || !url.startsWith("http")) {
+            call.reject("url required");
+            return;
+        }
+        if (downloading) {
+            call.reject("busy");
+            return;
+        }
+        downloading = true;
+        new Thread(() -> {
+            java.io.File dir = new java.io.File(getContext().getCacheDir(), "updates");
+            java.io.File apk = new java.io.File(dir, "TVBox-Remote-" + version.replaceAll("[^0-9A-Za-z.]", "") + ".apk");
+            try {
+                if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("cache dir");
+                // old downloads of other versions
+                java.io.File[] old = dir.listFiles();
+                if (old != null) for (java.io.File f : old) if (!f.equals(apk)) f.delete();
+                if (!apk.exists() || apk.length() == 0) download(url, apk);
+                final java.io.File ready = apk;
+                getActivity().runOnUiThread(() -> {
+                    try {
+                        call.resolve(openInstaller(ready));
+                    } catch (Exception e) {
+                        call.reject("installer: " + e.getMessage(), e);
+                    }
+                });
+            } catch (Exception e) {
+                apk.delete();
+                call.reject("download: " + e.getMessage(), e);
+            } finally {
+                downloading = false;
+            }
+        }).start();
+    }
+
+    private void download(String url, java.io.File target) throws java.io.IOException {
+        java.io.File part = new java.io.File(target.getPath() + ".part");
+        String next = url;
+        java.net.HttpURLConnection c = null;
+        // follow redirects by hand: /download/android → /downloads/android/….apk (and http ↔ https)
+        for (int hop = 0; hop < 5; hop++) {
+            c = (java.net.HttpURLConnection) new java.net.URL(next).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setRequestProperty("Accept-Encoding", "identity");
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null) throw new java.io.IOException("redirect without location");
+                next = new java.net.URL(new java.net.URL(next), loc).toString();
+                continue;
+            }
+            if (code != 200) {
+                c.disconnect();
+                throw new java.io.IOException("HTTP " + code);
+            }
+            break;
+        }
+        if (c == null) throw new java.io.IOException("no connection");
+        long total = c.getContentLength(); // int: API 22 has no getContentLengthLong, APKs are far below 2 GB
+        long loaded = 0;
+        long lastEvent = 0;
+        try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(part)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                loaded += n;
+                long now = System.currentTimeMillis();
+                if (now - lastEvent > 200) {
+                    lastEvent = now;
+                    JSObject p = new JSObject();
+                    p.put("loaded", loaded);
+                    p.put("total", total);
+                    notifyListeners("updateProgress", p);
+                }
+            }
+        } finally {
+            c.disconnect();
+        }
+        if (total > 0 && loaded != total) {
+            part.delete();
+            throw new java.io.IOException("incomplete download " + loaded + "/" + total);
+        }
+        if (target.exists()) target.delete();
+        if (!part.renameTo(target)) throw new java.io.IOException("rename");
+    }
+
+    private JSObject openInstaller(java.io.File apk) {
+        android.content.Context ctx = getContext();
+        JSObject out = new JSObject();
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            // "Install unknown apps" → allow for TVBox; the user comes back and taps "Update" again
+            Intent s = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
+            s.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(s);
+            out.put("status", "permission");
+            return out;
+        }
+        Uri uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        getActivity().startActivity(i);
+        out.put("status", "installer");
+        return out;
+    }
+
     @PluginMethod
     public void openExternal(PluginCall call) {
         String url = call.getString("url");

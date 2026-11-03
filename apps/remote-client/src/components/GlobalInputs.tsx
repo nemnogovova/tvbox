@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, ListPlus, Magnet, Play, Upload, Youtube, Link2 } from 'lucide-react';
+import { Download, ListPlus, Magnet, Play, Twitch, Upload, Youtube, Link2 } from 'lucide-react';
 import { Events, classifyLink, type LinkKindGuess } from '@tvbox/shared';
 import { act, control, effectivePlayer, toast, useStore } from '../store/store';
 import { openLink, sendTorrentFile } from '../lib/actions';
@@ -192,11 +192,16 @@ export function GlobalInputs() {
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-3 rounded-2xl bg-ink-800 p-4">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ember/15 text-ember">
-                {pasted.kind === 'youtube' ? <Youtube size={20} /> : pasted.kind === 'magnet' ? <Magnet size={20} /> : <Link2 size={20} />}
+                {pasted.kind === 'youtube' ? <Youtube size={20} /> : pasted.kind === 'twitch' ? <Twitch size={20} /> : pasted.kind === 'magnet' ? <Magnet size={20} /> : <Link2 size={20} />}
               </div>
               <span className="min-w-0 flex-1 break-all text-sm text-fg-muted line-clamp-3">{pasted.text}</span>
             </div>
-            {pasted.kind === 'magnet' ? (
+            {pasted.kind === 'twitch' ? (
+              // a live channel never ends: "queue" makes no sense, it just plays
+              <button className="btn-primary" onClick={() => run(() => openLink(pasted.text, 'play'))}>
+                <Play size={16} fill="currentColor" /> Смотреть на телевизоре
+              </button>
+            ) : pasted.kind === 'magnet' ? (
               <div className="grid grid-cols-2 gap-2">
                 <button className="btn-soft" onClick={() => run(() => act(Events.TORRENT_ADD, { magnet: pasted.text }, 'Добавлено в загрузки'))}>
                   <Download size={16} /> Скачать

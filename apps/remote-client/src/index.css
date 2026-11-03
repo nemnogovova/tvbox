@@ -151,3 +151,15 @@ textarea,
     @apply text-2xl font-extrabold tracking-tight max-lg:hidden;
   }
 }
+
+/* "Смотреть" switches between catalog / library / downloads itself: their own headings go */
+.watch-embed .h-page,
+.watch-embed .library-search {
+  display: none;
+}
+
+/* our own "clear" button is enough */
+input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  display: none;
+}

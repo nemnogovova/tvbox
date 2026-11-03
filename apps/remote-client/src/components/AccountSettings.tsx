@@ -15,12 +15,13 @@ import {
   Youtube,
 } from 'lucide-react';
 import { Events, type AccountInfo, type TvSettings } from '@tvbox/shared';
-import { act, api, errorText, isOwner, request, signOut, toast, useStore } from '../store/store';
+import { act, api, errorText, isOwner, signOut, toast, useStore } from '../store/store';
 import { fetchPublicConfig, type PublicConfig } from '../lib/config';
 import { googleSignOut, renderGoogleButton } from '../lib/google';
-import { isNative, openExternal } from '../lib/native';
+import { installAppUpdate, isNative, openExternal } from '../lib/native';
 import { APP_VERSION, downloadUrl, formatSize, newerVersion, useReleases } from '../lib/releases';
 import { Section, Spinner, cx } from './ui';
+import { useTvSettings } from '../store/tvSettings';
 
 // ---------------------------------------------------------------------------
 // Own account: profile, login/password, linked services
@@ -281,39 +282,36 @@ export function timeAgo(ts: number): string {
 // TV: YouTube account + version / update
 // ---------------------------------------------------------------------------
 
-export function TvExtrasCard() {
+/** YouTube on the TV: the Google account is linked with a code on the phone. */
+export function YoutubeAccountCard() {
   const tvOnline = useStore((s) => s.presence.tvConnected);
-  const tvVersion = useStore((s) => s.presence.tvVersion);
-  const releases = useReleases();
-  const [s, setS] = useState<TvSettings | null>(null);
-  const [updating, setUpdating] = useState(false);
   const yt = useStore((st) => st.youtube);
+  const s = useTvSettings((st) => st.s);
+  const load = useTvSettings((st) => st.load);
+  const [signedIn, setSignedIn] = useState<boolean | null>(null);
 
   useEffect(() => {
-    if (!tvOnline) return;
-    void request<TvSettings>(Events.TV_SETTINGS_GET).then((r) => r.ok && r.data && setS(r.data));
-  }, [tvOnline, yt?.signedIn]);
+    if (tvOnline) void load(true);
+  }, [tvOnline, yt?.signedIn, load]);
+  // the live YouTube state from the TV is the freshest; the settings answer is the fallback
+  useEffect(() => setSignedIn(yt ? !!yt.signedIn : s ? !!s.youtubeSignedIn : null), [s, yt?.signedIn]);
   if (!tvOnline) return null;
 
-  const version = s?.version || tvVersion;
-  const latest = releases?.windows;
-  const updateAvailable = !!latest && newerVersion(latest.version, version);
-
   return (
-    <Section title="YouTube и обновления ТВ" icon={<Monitor size={18} />}>
+    <Section title="Аккаунт YouTube" icon={<Youtube size={18} />}>
       <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-ink-800">
         <ServiceRow
           icon={<Youtube size={18} className="text-[#ff3d3d]" />}
-          title="Аккаунт YouTube на ТВ"
-          status={yt?.code ? 'ждём подтверждения кода' : s ? (s.youtubeSignedIn ? 'аккаунт подключён' : 'без аккаунта') : '…'}
-          ok={!!s?.youtubeSignedIn}
+          title="YouTube на телевизоре"
+          status={yt?.code ? 'ждём подтверждения кода' : signedIn === null ? '…' : signedIn ? 'аккаунт подключён' : 'без аккаунта'}
+          ok={!!signedIn}
           action={
-            s?.youtubeSignedIn ? (
+            signedIn ? (
               <button
                 className="btn-ghost px-3 py-1.5 text-xs"
                 onClick={async () => {
                   const r = await act<TvSettings>(Events.YOUTUBE_LOGOUT, {}, 'Вы вышли из YouTube на ТВ');
-                  if (r.ok && r.data) setS(r.data);
+                  if (r.ok) setSignedIn(false);
                 }}
               >
                 Выйти
@@ -325,38 +323,55 @@ export function TvExtrasCard() {
             )
           }
         />
-        {yt?.code && !s?.youtubeSignedIn && (
+        {yt?.code && !signedIn && (
           <div className="overflow-hidden rounded-b-none">
             <ActivationCode code={yt.code} />
           </div>
         )}
-        <ServiceRow
-          icon={<Download size={18} />}
-          title={`TVBox для ТВ ${version ? `· ${version}` : ''}`}
-          status={updateAvailable ? `доступна версия ${latest!.version}` : latest ? 'последняя версия' : 'сборки ещё не опубликованы'}
-          ok={!updateAvailable && !!latest}
-          action={
-            updateAvailable && (
-              <button
-                className="btn-primary px-3 py-1.5 text-xs"
-                disabled={updating}
-                onClick={async () => {
-                  setUpdating(true);
-                  const r = await act(Events.TV_UPDATE, {}, 'ТВ скачивает обновление и перезапустится');
-                  if (!r.ok) setUpdating(false);
-                }}
-              >
-                {updating ? <Spinner size={14} /> : 'Обновить'}
-              </button>
-            )
-          }
-        />
       </div>
       <p className="mt-3 text-xs leading-relaxed text-fg-dim">
-        YouTube на ТВ — это настоящий YouTube для телевизоров: главная, подписки, плейлисты, история и поиск, управление стрелками с пульта. Реклама вырезается ещё до
-        показа. Аккаунт подключается кодом: откройте yt.be/activate на телефоне и введите код — на ТВ ничего печатать не нужно.
+        Это настоящий YouTube для телевизоров: главная, подписки, плейлисты и история, управление стрелками с пульта. Аккаунт подключается кодом: откройте yt.be/activate на
+        телефоне и введите код с экрана — на ТВ ничего печатать не нужно.
       </p>
     </Section>
+  );
+}
+
+/** The TV client's version and its update. */
+export function TvVersionRow() {
+  const tvOnline = useStore((s) => s.presence.tvConnected);
+  const tvVersion = useStore((s) => s.presence.tvVersion);
+  const releases = useReleases();
+  const s = useTvSettings((st) => st.s);
+  const [updating, setUpdating] = useState(false);
+  if (!tvOnline) return null;
+  const version = s?.version || tvVersion;
+  const latest = releases?.windows;
+  const updateAvailable = !!latest && newerVersion(latest.version, version);
+  return (
+    <div className="rounded-2xl bg-ink-800">
+      <ServiceRow
+        icon={<Download size={18} />}
+        title={`TVBox ${version || ''}`}
+        status={updateAvailable ? `доступна версия ${latest!.version}` : latest ? 'последняя версия' : 'сборки ещё не опубликованы'}
+        ok={!updateAvailable && !!latest}
+        action={
+          updateAvailable && (
+            <button
+              className="btn-primary px-3 py-1.5 text-xs"
+              disabled={updating}
+              onClick={async () => {
+                setUpdating(true);
+                const r = await act(Events.TV_UPDATE, {}, 'ТВ скачивает обновление и перезапустится');
+                if (!r.ok) setUpdating(false);
+              }}
+            >
+              {updating ? <Spinner size={14} /> : 'Обновить'}
+            </button>
+          )
+        }
+      />
+    </div>
   );
 }
 
@@ -380,9 +395,7 @@ export function AppsCard() {
             <b>Доступна версия {android!.version}</b>
             <div className="text-xs text-fg-muted">Скачайте и установите APK поверх текущего</div>
           </div>
-          <button className="btn-primary px-3 py-2 text-xs" onClick={() => void openExternal(downloadUrl(serverUrl, 'android'))}>
-            Обновить
-          </button>
+          <ApkUpdateButton url={downloadUrl(serverUrl, 'android')} version={android!.version} />
         </div>
       )}
       <div className="grid gap-2 sm:grid-cols-2">
@@ -390,6 +403,38 @@ export function AppsCard() {
         <DownloadButton label="Windows (ТВ)" sub={windows ? `${windows.version} · ${formatSize(windows.size)}` : 'ещё не опубликовано'} href={windows ? downloadUrl(serverUrl, 'windows') : null} icon={<Monitor size={20} />} />
       </div>
     </Section>
+  );
+}
+
+/** Update of the Android app: downloaded by the app itself, then the system installer. */
+function ApkUpdateButton({ url, version }: { url: string; version: string }) {
+  const [share, setShare] = useState<number | null>(null);
+  const [hint, setHint] = useState('');
+  const run = async () => {
+    setHint('');
+    setShare(0);
+    try {
+      const r = await installAppUpdate(url, version, setShare);
+      if (r === 'permission') setHint('Разрешите TVBox устанавливать приложения, вернитесь и нажмите «Обновить» ещё раз');
+      else if (r === 'installer') setHint('Подтвердите установку в окне Android');
+    } catch (e) {
+      setHint(`Не удалось скачать: ${(e as Error).message}. Попробуйте ещё раз или скачайте в браузере`);
+    } finally {
+      setShare(null);
+    }
+  };
+  return (
+    <div className="flex shrink-0 flex-col items-end gap-1">
+      <button className="btn-primary min-w-[6.5rem] px-3 py-2 text-xs" disabled={share !== null} onClick={() => void run()}>
+        {share !== null ? (share > 0 ? `${Math.round(share * 100)}%` : <Spinner size={14} />) : 'Обновить'}
+      </button>
+      {hint && <p className="max-w-[14rem] text-right text-[11px] leading-snug text-fg-muted">{hint}</p>}
+      {hint.startsWith('Не удалось') && (
+        <button className="text-[11px] text-ember underline" onClick={() => void openExternal(url)}>
+          Скачать в браузере
+        </button>
+      )}
+    </div>
   );
 }
 

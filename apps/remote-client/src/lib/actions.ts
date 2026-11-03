@@ -11,6 +11,7 @@ export async function openLink(text: string, mode: 'play' | 'queue' = 'play'): P
   }
   let request: PlayRequest | null = null;
   if (kind === 'youtube') request = { source: 'youtube', url: s, startAt: extractYouTubeStart(s) };
+  else if (kind === 'twitch') request = { source: 'twitch', url: s };
   else if (kind === 'media-url' || /^https?:\/\//i.test(s)) request = { source: 'url', url: s };
   if (!request) {
     toast('Не похоже на ссылку YouTube, magnet или видео', 'warning');

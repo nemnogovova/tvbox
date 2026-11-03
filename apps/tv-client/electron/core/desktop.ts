@@ -321,6 +321,8 @@ export interface RawAppsListing {
   store?: { name: string; appId: string; logo?: string | null }[];
   registry?: { name: string; icon?: string; loc?: string }[];
   steamPath?: string | null;
+  /** Programs an adapter found itself (Linux .desktop files): taken as they are */
+  native?: { key: string; name: string; target: string; args?: string; dir?: string; icon?: string; hidden?: boolean; kind?: 'desktop' | 'steam' }[];
 }
 
 const VK: Record<string, [number, boolean]> = {
@@ -518,6 +520,10 @@ export class DesktopHelper {
   /** ShowWindow: 3 maximize, 6 minimize, 9 restore */
   show(hwnd: string, cmd: number): Promise<boolean | null> {
     return this.call<boolean>(`show ${Number(hwnd)} ${cmd}`);
+  }
+
+  windowState(hwnd: string, state: 'maximize' | 'minimize' | 'restore'): Promise<boolean | null> {
+    return this.show(hwnd, state === 'maximize' ? 3 : state === 'minimize' ? 6 : 9);
   }
 
   borderless(hwnd: string): Promise<string | null> {

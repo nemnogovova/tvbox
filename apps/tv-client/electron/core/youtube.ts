@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import { session, WebContentsView, type BrowserWindow, type Session } from 'electron';
-import type { NavKey, YoutubeState } from '@tvbox/shared';
+import { net, session, WebContentsView, type BrowserWindow, type Session } from 'electron';
+import { DEFAULT_SPONSOR_SKIP, SPONSOR_LABELS, activeSegment, formatDuration, sameSegment, type NavKey, type SkipSegment, type SponsorSkipMode, type YoutubeState } from '@tvbox/shared';
+import { SponsorBlock } from './sponsorblock';
 import type { PlayerCommand, PlayTarget, RendererReport } from '../../src/bridge';
 import type { TvDatabase } from './db';
 
@@ -68,6 +69,7 @@ const STATE_JS = `(() => {
     ad: !!(pl && /\\bad-showing\\b|\\bad-interrupting\\b/.test(pl.className)),
     vd,
     removed: (window.__tvboxAdblock && window.__tvboxAdblock.removed) || 0,
+    party: document.getElementById('tvbox-party') ? document.getElementById('tvbox-party').dataset.qr || '' : null,
     exit: window.__tvboxExit || 0,
   };
 })()`;
@@ -87,6 +89,8 @@ interface PageState {
   removed: number;
   /** times YouTube asked to close itself (Back on its root screen) */
   exit: number;
+  /** the guest jukebox QR drawn over YouTube (its key), null — none */
+  party: string | null;
 }
 
 const KEYS: Record<string, string> = {
@@ -166,6 +170,16 @@ export class YouTubeController extends EventEmitter {
   private lastExit = 0;
   private pickerSince = 0;
   private syntheticUntil = 0;
+  // ---- ads inside the video (SponsorBlock)
+  private sponsorMode: SponsorSkipMode = DEFAULT_SPONSOR_SKIP;
+  private readonly sponsor = new SponsorBlock(net.fetch as never);
+  private segments: SkipSegment[] = [];
+  private segmentsFor: string | null = null;
+  private seg: SkipSegment | null = null;
+  /** Breaks already skipped by themselves: going back into one on purpose is respected */
+  private autoSkipped = new Set<string>();
+  /** Guest jukebox QR (data: URL) to keep in the corner over YouTube */
+  private partyQr: string | null = null;
 
   constructor(
     private readonly getWindow: () => BrowserWindow | null,
@@ -368,6 +382,7 @@ export class YouTubeController extends EventEmitter {
       // leave the watch page, so the next open starts at the home screen
       if (this.page && (/^#\/watch/.test(this.page.hash) || this.page.video)) this.loadHome();
     }
+    this.setSegment(null);
     this.detach();
     this.target = null;
     this.videoId = null;
@@ -394,6 +409,124 @@ export class YouTubeController extends EventEmitter {
               : '';
     if (js) void wc.executeJavaScript(js, true).catch(() => undefined);
     setTimeout(() => void this.poll(), 250);
+  }
+
+  // ------------------------------------------------------------------ ads inside the video
+  setSponsorMode(mode: SponsorSkipMode): void {
+    this.sponsorMode = mode === 'off' || mode === 'auto' ? mode : 'button';
+    if (this.sponsorMode === 'off') this.setSegment(null);
+  }
+
+  /** The ad the author cut in that is playing now ("Skip" on the remote / phone notification). */
+  get segment(): SkipSegment | null {
+    return this.seg;
+  }
+
+  /** Jump to the end of the current ad break. */
+  skipSegment(): boolean {
+    const seg = this.seg;
+    if (!seg) return false;
+    this.seekTo(seg.end);
+    this.setSegment(null);
+    return true;
+  }
+
+  private seekTo(t: number): void {
+    const wc = this.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    void wc
+      .executeJavaScript(
+        `(() => { const p = document.querySelector('.html5-video-player'); const t = ${Number(t) || 0}; if (p && p.seekTo) p.seekTo(t, true); else { const v = document.querySelector('video'); if (v) v.currentTime = t; } })()`,
+        true,
+      )
+      .catch(() => undefined);
+  }
+
+  private updateSegment(videoId: string, t: number): void {
+    if (this.sponsorMode === 'off') return this.setSegment(null);
+    if (this.segmentsFor !== videoId) {
+      this.segmentsFor = videoId;
+      this.segments = this.sponsor.peek(videoId) || [];
+      this.autoSkipped.clear();
+      void this.sponsor.segments(videoId).then((list) => {
+        if (this.segmentsFor === videoId) this.segments = list;
+      });
+    }
+    const seg = activeSegment(this.segments, t);
+    if (seg && this.sponsorMode === 'auto') {
+      const key = `${videoId}:${seg.start}`;
+      if (!this.autoSkipped.has(key)) {
+        this.autoSkipped.add(key);
+        this.seekTo(seg.end);
+        this.toast(`Пропустили: ${SPONSOR_LABELS[seg.category].toLowerCase()} · ${formatDuration(seg.end - seg.start)}`);
+        this.emit('segment-skipped', seg);
+        return this.setSegment(null);
+      }
+    }
+    this.setSegment(seg);
+  }
+
+  private setSegment(seg: SkipSegment | null): void {
+    if (sameSegment(seg, this.seg)) return;
+    this.seg = seg;
+    this.drawSkipHint(seg);
+    this.emit('segment', seg);
+  }
+
+  /** A quiet pill over the video while an ad break plays: it is skipped from the remote. */
+  private drawSkipHint(seg: SkipSegment | null): void {
+    const wc = this.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const text = seg ? `${SPONSOR_LABELS[seg.category]} · ${formatDuration(seg.end - seg.start)} — «Пропустить» на пульте` : '';
+    const js = `(() => {
+      let d = document.getElementById('tvbox-skip');
+      const text = ${JSON.stringify(text)};
+      if (!text) { if (d) { d.style.opacity = '0'; setTimeout(() => d && d.remove(), 300); } return; }
+      if (!d) {
+        d = document.createElement('div');
+        d.id = 'tvbox-skip';
+        d.style.cssText = 'position:fixed;right:3vw;bottom:14vh;z-index:2147483646;display:flex;align-items:center;gap:.8vw;padding:.9vw 1.4vw;border-radius:99vw;background:rgba(14,15,20,.88);color:#fff;font:700 1.1vw/1.2 system-ui,sans-serif;box-shadow:0 .8vw 2.4vw rgba(0,0,0,.5);opacity:0;transition:opacity .3s ease';
+        document.body.appendChild(d);
+        requestAnimationFrame(() => { d.style.opacity = '1'; });
+      }
+      d.innerHTML = '<span style="width:.7vw;height:.7vw;border-radius:50%;background:#ff7a45;flex:none"></span>';
+      d.appendChild(document.createTextNode(text));
+    })()`;
+    void wc.executeJavaScript(js).catch(() => undefined);
+  }
+
+  /** Guest jukebox on / off: its QR stays in the corner over YouTube too. */
+  setPartyQr(qr: string | null): void {
+    if (qr === this.partyQr) return;
+    this.partyQr = qr;
+    this.drawParty();
+  }
+
+  private drawParty(): void {
+    const wc = this.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    const qr = this.partyQr;
+    // the key tells a stale QR (another party code) from the current one
+    const key = qr ? String(qr.length) + qr.slice(-24) : '';
+    const js = `(() => {
+      const old = document.getElementById('tvbox-party');
+      const qr = ${JSON.stringify(qr || '')};
+      if (!qr) { if (old) old.remove(); return; }
+      if (old && old.dataset.qr === ${JSON.stringify(key)}) return;
+      if (old) old.remove();
+      const d = document.createElement('div');
+      d.id = 'tvbox-party';
+      d.dataset.qr = ${JSON.stringify(key)};
+      d.style.cssText = 'position:fixed;left:2vw;bottom:3vh;z-index:2147483645;display:flex;align-items:center;gap:1vw;padding:.7vw .9vw .7vw .7vw;border-radius:1.2vw;background:rgba(14,15,20,.86);color:#fff;font:600 .95vw/1.3 system-ui,sans-serif;box-shadow:0 .8vw 2.4vw rgba(0,0,0,.45);pointer-events:none';
+      const img = document.createElement('img');
+      img.src = qr;
+      img.style.cssText = 'width:6.2vw;height:6.2vw;border-radius:.5vw;background:#fff';
+      const t = document.createElement('div');
+      t.innerHTML = '<div style="color:#ff7a45;font-weight:800;letter-spacing:.12em;font-size:.7vw;text-transform:uppercase">Джукбокс</div><div>Наведите камеру —<br>добавьте свою песню</div>';
+      d.append(img, t);
+      document.body.appendChild(d);
+    })()`;
+    void wc.executeJavaScript(js).catch(() => undefined);
   }
 
   /** D-pad from the remote. */
@@ -545,6 +678,8 @@ export class YouTubeController extends EventEmitter {
     const wc = this.view?.webContents;
     if (!wc) return;
     this.page = s;
+    // the page reloaded (or the party ended): bring the jukebox QR up to date
+    if (s.ready && (this.partyQr ? s.party === null : s.party !== null)) this.drawParty();
     if (s.ready && !this.ready) {
       this.ready = true;
     }
@@ -647,6 +782,8 @@ export class YouTubeController extends EventEmitter {
 
     if (!this.target) return;
     const v = s.video;
+    if (watching && v && s.vd) this.updateSegment(s.vd.id, v.t);
+    else this.setSegment(null);
     if (!watching || !v) return this.report(this.videoId ? 'loading' : 'paused', 0, 0);
     this.report(v.ended ? 'ended' : v.paused ? 'paused' : v.waiting ? 'loading' : 'playing', v.t, v.d);
   }

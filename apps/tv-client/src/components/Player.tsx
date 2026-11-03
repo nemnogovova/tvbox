@@ -3,6 +3,7 @@ import { Music2, Pause, Play } from 'lucide-react';
 import { formatDuration } from '@tvbox/shared';
 import type { PlayerCommand, PlayTarget, RendererReport, RendererStatus } from '../bridge';
 import { YouTubePlaceholder } from './YouTubePlayer';
+import { TwitchPlayer } from './TwitchPlayer';
 
 /**
  * Video/audio/image player. Direct files use native seeking;
@@ -12,6 +13,7 @@ export function Player({ target }: { target: PlayTarget }) {
   // YouTube is rendered by the main process (a youtube.com page laid over this window)
   if (target.kind === 'youtube') return <YouTubePlaceholder target={target} />;
   if (target.kind === 'image') return <ImageView key={target.key} target={target} />;
+  if (target.kind === 'twitch') return <TwitchPlayer key={target.key} target={target} />;
   return <MediaPlayer key={target.key} target={target} />;
 }
 
@@ -78,11 +80,15 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
   const [subId, setSubId] = useState<string | null>(target.subtitleId ?? null);
   const [osd, setOsd] = useState(true);
   const [status, setStatus] = useState<RendererStatus>('loading');
+  /** a TV channel gave up (the main process may still switch to its next stream) */
+  const [failed, setFailed] = useState(false);
   const [, force] = useState(0);
   const lastReport = useRef(0);
   const osdTimer = useRef<ReturnType<typeof setTimeout>>();
 
-  const src = !transcoded
+  const src = target.hls
+    ? undefined
+    : !transcoded
     ? target.url!
     : offset === null
       ? undefined
@@ -134,6 +140,54 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
     return () => v.removeEventListener('loadedmetadata', onMeta);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
+
+  // TV channels: HLS through hls.js (Chromium has no HLS of its own). A channel that does not
+  // start or breaks for good asks the main process for its next stream.
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || !target.hls || !target.url) return;
+    let hls: import('hls.js').default | null = null;
+    let dead = false;
+    let started = false;
+    const giveUp = (why: string) => {
+      if (dead) return;
+      dead = true;
+      console.warn('[player] channel failed:', why);
+      setFailed(true);
+      report({ needFallback: true, status: 'error', error: 'Канал не показывает' }, true);
+    };
+    const startTimer = setTimeout(() => !started && giveUp('no picture in 15 s'), 15_000);
+    const onPlaying = () => (started = true);
+    v.addEventListener('playing', onPlaying);
+    void import('hls.js').then(({ default: Hls }) => {
+      if (dead) return;
+      if (!Hls.isSupported()) {
+        v.src = target.url!;
+        return;
+      }
+      hls = new Hls({ lowLatencyMode: false, backBufferLength: 30, maxBufferLength: 30, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 3, fragLoadingMaxRetry: 4 });
+      let mediaRetried = false;
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRetried) {
+          mediaRetried = true;
+          hls?.recoverMediaError();
+          return;
+        }
+        giveUp(`${data.type}: ${data.details}`);
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => void v.play().catch(() => undefined));
+      hls.loadSource(target.url!);
+      hls.attachMedia(v);
+    });
+    return () => {
+      dead = true;
+      clearTimeout(startTimer);
+      v.removeEventListener('playing', onPlaying);
+      hls?.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.key]);
 
   // When this player goes away, let go of the stream right now. A removed <video> keeps its HTTP
   // connection open until it is garbage-collected; after a few films the browser's limit of 6
@@ -273,8 +327,16 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
         {subSrc && <track key={subSrc} kind="subtitles" src={subSrc} default label={sub?.label} />}
       </video>
 
+      {failed && (
+        <div className="absolute inset-0 flex animate-fade-in flex-col items-center justify-center gap-4 bg-black/70 text-center">
+          {target.poster && <img src={target.poster} alt="" className="mb-2 h-[6rem] max-w-[14rem] object-contain opacity-80" />}
+          <div className="text-[2rem] font-extrabold">{target.title} сейчас не показывает</div>
+          <div className="text-[1.2rem] text-fg-muted">Выберите другой канал на пульте</div>
+        </div>
+      )}
+
       {/* OSD */}
-      {target.source !== 'music' && <div
+      {target.source !== 'music' && !failed && <div
         className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-[5vw] pb-[5vh] pt-[16vh] transition-opacity duration-700 ${
           osd || status !== 'playing' || target.kind === 'audio' ? 'opacity-100' : 'opacity-0'
         }`}

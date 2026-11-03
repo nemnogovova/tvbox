@@ -21,7 +21,7 @@ export interface SubtitleTrack {
 
 export interface PlayTarget {
   key: string;
-  kind: 'youtube' | 'video' | 'audio' | 'image';
+  kind: 'youtube' | 'video' | 'audio' | 'image' | 'twitch';
   source: Exclude<PlayerSource, 'none' | 'webrtc'>;
   title: string;
   subtitle?: string;
@@ -48,6 +48,14 @@ export interface PlayTarget {
   /** Music track info */
   artist?: string;
   album?: string;
+  /** HLS stream (TV channels): played with hls.js */
+  hls?: boolean;
+  /** A live channel: no length, no seeking */
+  live?: boolean;
+  channelId?: string;
+  /** Twitch (official embedded player): a live channel or a past broadcast */
+  twitchChannel?: string;
+  twitchVideo?: string;
   /** Poster reference for remotes (music covers live on the TV: "music-cover:<sourceId>:<coverId>") */
   coverRef?: string;
 }
@@ -86,6 +94,18 @@ export interface TvStatus {
   pairing: { code: string; url: string; expiresAt: number } | null;
   paired: boolean;
   error?: string;
+  /** no internet server: this computer serves the remote to the home network */
+  local?: boolean;
+}
+
+/** How the TVBox page draws itself */
+export interface TvUi {
+  /** Interface size, 0.6…2 */
+  scale: number;
+  /** An ordinary window (second-screen mode on a PC with one screen): draw a title bar to drag it */
+  windowed: boolean;
+  /** Guest jukebox is on: show its QR in the corner */
+  party: { url: string; code: string; qr: string } | null;
 }
 
 export interface CastState {
@@ -99,6 +119,10 @@ export interface TvBridge {
   getCatalog: () => Promise<MediaItem[]>;
   getIdle: () => Promise<IdleSettings>;
   getIceServers: () => Promise<IceServerLike[]>;
+  getUi: () => Promise<TvUi>;
+  onUi: (cb: (u: TvUi) => void) => () => void;
+  /** Window buttons in the windowed mode */
+  windowAction: (a: 'minimize' | 'maximize' | 'close') => void;
   setServerUrl: (url: string) => Promise<TvStatus>;
   report: (r: RendererReport) => void;
   castState: (s: CastState) => void;

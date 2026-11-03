@@ -38,6 +38,7 @@ import {
 } from '@tvbox/shared';
 import { act, control, errorText, isOwner, request, toast, useStore } from '../store/store';
 import { useBack } from '../lib/back';
+import { useNav } from '../store/nav';
 import { Empty, Segmented, Spinner, cx } from '../components/ui';
 import { openExternal } from '../lib/native';
 
@@ -45,7 +46,7 @@ type Open = { id: number; type: CatalogKind };
 
 let homeCache: { at: number; data: CatalogHome } | null = null;
 
-export function CatalogPage({ onWatch, onOpenSettings }: { onWatch?: () => void; onOpenSettings?: () => void }) {
+export function CatalogPage({ onWatch, onOpenSettings, hideSearch }: { onWatch?: () => void; onOpenSettings?: () => void; hideSearch?: boolean }) {
   const tvOnline = useStore((s) => s.presence.tvConnected);
   const owner = useStore(isOwner);
   const [home, setHome] = useState<CatalogHome | null>(homeCache?.data || null);
@@ -69,13 +70,23 @@ export function CatalogPage({ onWatch, onOpenSettings }: { onWatch?: () => void;
   }, [tvOnline, load]);
 
   const open = (it: Pick<CatalogItem, 'id' | 'type'>) => setStack((s) => [...s, { id: it.id, type: it.type }]);
+  // a film picked in the common search ("Смотреть" → search) opens right here
+  const pending = useNav((s) => s.pendingCatalog);
+  const consume = useNav((s) => s.consume);
+  useEffect(() => {
+    if (!pending) return;
+    setStack((s) => [...s, pending]);
+    consume();
+  }, [pending, consume]);
   const closeTop = () => setStack((s) => s.slice(0, -1));
   const searching = query.trim().length >= 2;
   useBack(!!browse, () => setBrowse(null));
   useBack(!!query, () => setQuery(''));
 
   let body: ReactNode;
-  if (error && !home)
+  if (!tvOnline && !home)
+    body = <Empty icon={<Film size={28} />} title="Телевизор не в сети" text="Каталог ищет фильмы через TVBox на телевизоре — включите его." />;
+  else if (error && !home)
     body =
       error === 'no_tmdb_key' ? (
         <Empty
@@ -129,7 +140,7 @@ export function CatalogPage({ onWatch, onOpenSettings }: { onWatch?: () => void;
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-3">
         <h1 className="h-page mr-auto">Каталог</h1>
-        <div className="relative flex-1 lg:w-80 lg:flex-none">
+        <div className={cx('relative flex-1 lg:w-80 lg:flex-none', hideSearch && 'hidden')}>
           <Search size={17} className="absolute left-4 top-1/2 -translate-y-1/2 text-fg-dim" />
           <input className="field h-11 pl-10 pr-10" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Фильмы, сериалы, мультфильмы…" enterKeyHint="search" />
           {query && (
@@ -509,7 +520,9 @@ function DetailsView({
     void request<CatalogDetails>(Events.CATALOG_DETAILS, open, 30000).then((r) => {
       if (!alive) return;
       if (r.ok && r.data) {
-        setD(r.data);
+        // an older / newer TV may leave lists out: never let that break the page
+        const x = r.data;
+        setD({ ...x, genres: x.genres || [], trailers: x.trailers || [], cast: x.cast || [], recommendations: x.recommendations || [], libraryIds: x.libraryIds || [] });
         const seasons = r.data.seasons || [];
         setSeason(seasons.length ? seasons[seasons.length - 1].number : undefined);
       } else setError(r.error || 'error');

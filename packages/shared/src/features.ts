@@ -276,3 +276,66 @@ export interface YoutubeOpenPayload {
   /** Open the search results for this text */
   search?: string;
 }
+
+// ---------------------------------------------------------------------------
+// TV channels (IPTV)
+// ---------------------------------------------------------------------------
+
+/** ok — answered recently, bad — did not, unknown — not checked yet */
+export type IptvHealth = 'ok' | 'bad' | 'unknown';
+
+export interface IptvChannel {
+  /** open:<iptv-org id> or own:<playlist id>:<n> */
+  id: string;
+  name: string;
+  logo?: string;
+  /** ISO country code (open channels) */
+  country?: string;
+  categories: string[];
+  /** best quality among its streams: 1080p, 720p… */
+  quality?: string;
+  health: IptvHealth;
+  /** answer time of the best stream, ms */
+  ms?: number;
+  /** playlist name for own channels */
+  playlist?: string;
+}
+
+export interface IptvBrowsePayload {
+  query?: string;
+  category?: string;
+  /** ISO code, 'all' — every country, undefined — the TV's language region */
+  country?: string;
+  /** a user playlist id: only its channels */
+  playlist?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface IptvFacet {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface IptvBrowseResult {
+  channels: IptvChannel[];
+  total: number;
+  /** the country the list was built for */
+  country: string;
+  categories: IptvFacet[];
+  countries: IptvFacet[];
+  playlists: IptvPlaylist[];
+  /** the open channel list is still downloading (first start) */
+  loading?: boolean;
+  /** some of the channels shown are being checked right now: ask again in a few seconds */
+  checking?: boolean;
+}
+
+export interface IptvPlaylist {
+  id: string;
+  name: string;
+  url: string;
+  channels: number;
+  error?: string;
+}

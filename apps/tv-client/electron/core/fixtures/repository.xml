@@ -1,0 +1,100 @@
+<sdk:sdk-repository>
+<remotePackage path="emulator">
+    <type-details xsi:type="generic:genericDetailsType"/>
+    <revision>
+      <major>37</major>
+      <minor>3</minor>
+      <micro>6</micro>
+    </revision>
+    <display-name>Android Emulator</display-name>
+    <uses-license ref="android-sdk-preview-license"/>
+    <channelRef ref="channel-2"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>354166476</size>
+          <checksum type="sha1">4296551c0fce5928710bf29bd1ce6d4888372051</checksum>
+          <url>emulator-linux_x64-16696583.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>494022416</size>
+          <checksum type="sha1">15706ee161e274bce456aadc4b07a13a3909a160</checksum>
+          <url>emulator-darwin_x64-16696583.zip</url>
+        </complete>
+        <host-os>macosx</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>424339082</size>
+          <checksum type="sha1">c6c088cd7c0dd76f0216a4a7057e3e78c07d4039</checksum>
+          <url>emulator-darwin_aarch64-16696583.zip</url>
+        </complete>
+        <host-os>macosx</host-os>
+        <host-arch>aarch64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>460366285</size>
+          <checksum type="sha1">a77fc745377fc3224255706fd8b77a5066756047</checksum>
+          <url>emulator-windows_x64-16696583.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+    </archives>
+  </remotePackage>
+<remotePackage path="emulator">
+    <type-details xsi:type="generic:genericDetailsType"/>
+    <revision>
+      <major>37</major>
+      <minor>2</minor>
+      <micro>13</micro>
+    </revision>
+    <display-name>Android Emulator</display-name>
+    <uses-license ref="android-sdk-license"/>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete>
+          <size>349658551</size>
+          <checksum type="sha1">f41f9e31eb5ca64926603c03265c50bbc0ff4172</checksum>
+          <url>emulator-linux_x64-16740729.zip</url>
+        </complete>
+        <host-os>linux</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>488733162</size>
+          <checksum type="sha1">b0c5fdc92430079436e9aec5983f14a5499de9b0</checksum>
+          <url>emulator-darwin_x64-16740729.zip</url>
+        </complete>
+        <host-os>macosx</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>416113219</size>
+          <checksum type="sha1">6c5e61b873e11c7d1d08683bea089f762baee070</checksum>
+          <url>emulator-darwin_aarch64-16740729.zip</url>
+        </complete>
+        <host-os>macosx</host-os>
+        <host-arch>aarch64</host-arch>
+      </archive>
+      <archive>
+        <complete>
+          <size>455344678</size>
+          <checksum type="sha1">4d7268aa7787c640ad892844e6c9a5f159e91ad3</checksum>
+          <url>emulator-windows_x64-16740729.zip</url>
+        </complete>
+        <host-os>windows</host-os>
+        <host-arch>x64</host-arch>
+      </archive>
+    </archives>
+  </remotePackage>
+</sdk:sdk-repository>

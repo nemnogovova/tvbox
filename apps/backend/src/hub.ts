@@ -33,7 +33,9 @@ import {
   type SyncPayload,
   type TorrentInfo,
   type User,
+  type PartyState,
 } from '@tvbox/shared';
+import { PARTY_PER_GUEST } from './party';
 import type { BackendConfig } from './config';
 import type { Account, JsonStore } from './store';
 import type { AuthService } from './auth';
@@ -68,6 +70,20 @@ interface HomeRuntime {
   idle: IdleSettings | null;
   apps: AppsState | null;
   youtube: YoutubeState | null;
+  /** Guest jukebox (lives while the server runs; turning the server off ends the party) */
+  party: PartyState | null;
+  /** The TV has a music server: party guests can search it */
+  music: boolean;
+}
+
+/** A home with the guest jukebox on, found by the code from the QR. */
+export interface PartyHome {
+  homeId: string;
+  homeName: string;
+  party: PartyState;
+  player: PlayerState;
+  tvOnline: boolean;
+  music: boolean;
 }
 
 export interface HubDeps {
@@ -88,6 +104,10 @@ export interface Hub {
   /** Disconnect every socket of an account (access revoked). */
   kickAccount: (accountId: string, reason: string) => void;
   broadcastAdmin: () => void;
+  /** The home whose guest jukebox has this code */
+  party: (code: string) => PartyHome | null;
+  /** Send a request to a home's TV on behalf of the server itself (the party page; the caller checks what is allowed). */
+  relayToHome: (homeId: string, event: string, data: unknown, by: string, timeoutMs?: number) => Promise<Ack<unknown>>;
 }
 
 const LINK_TTL_MS = 10 * 60 * 1000;
@@ -111,7 +131,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   const runtime = (homeId: string): HomeRuntime => {
     let r = runtimes.get(homeId);
     if (!r) {
-      r = { tv: null, player: { ...EMPTY_PLAYER_STATE }, catalog: [], torrents: [], idle: null, apps: null, youtube: null };
+      r = { tv: null, player: { ...EMPTY_PLAYER_STATE }, catalog: [], torrents: [], idle: null, apps: null, youtube: null, party: null, music: false };
       runtimes.set(homeId, r);
     }
     return r;
@@ -225,6 +245,42 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     socket.data.isTv = true;
     socket.data.homeId = homeId;
     if (socket.data.user?.name) store.setTvName(homeId, socket.data.user.name);
+    // the TV shows the party QR again after reconnecting
+    socket.emit(Events.PARTY, rt.party);
+    if (rt.party) void checkMusic(homeId);
+  }
+
+  /** Does the home's TV have a music server (guests can search songs)? */
+  async function checkMusic(homeId: string): Promise<void> {
+    const res = await relayToHome(homeId, Events.MUSIC_SOURCES, {}, 'TVBox', 8000);
+    const rt = runtimes.get(homeId);
+    if (rt) rt.music = res.ok && Array.isArray(res.data) && res.data.length > 0;
+  }
+
+  function relayToHome(homeId: string, evt: string, data: unknown, by: string, timeoutMs = tvTimeoutMs): Promise<Ack<unknown>> {
+    const tv = tvOf(homeId);
+    if (!tv) return Promise.resolve({ ok: false, error: 'tv_offline' });
+    const meta = { by: { id: 'party', name: by, email: '', role: 'guest' } };
+    const body = data && typeof data === 'object' && !Array.isArray(data) ? { ...(data as object), _meta: meta } : { _meta: meta };
+    return new Promise((resolve) => {
+      tv.timeout(timeoutMs).emit(evt, body, (err: Error | null, res: Ack<unknown>) => {
+        resolve(err ? { ok: false, error: 'tv_timeout' } : res && typeof res === 'object' ? res : { ok: true });
+      });
+    });
+  }
+
+  function setParty(homeId: string, on: boolean): PartyState | null {
+    const rt = runtime(homeId);
+    if (on === !!rt.party) return rt.party;
+    if (on) {
+      let code = randomCode(6);
+      while (Array.from(runtimes.values()).some((r) => r.party?.code === code)) code = randomCode(6);
+      rt.party = { code, url: `${config.publicUrl.replace(/\/$/, '')}/party/${code}`, since: Date.now(), perGuest: PARTY_PER_GUEST };
+      void checkMusic(homeId);
+    } else rt.party = null;
+    io.to(roomOf(homeId)).emit(Events.PARTY, rt.party);
+    rt.tv?.emit(Events.PARTY, rt.party);
+    return rt.party;
   }
 
   /** (Re)join a remote to its user's current home and send it everything it needs. */
@@ -246,6 +302,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       admin: seesAdmin(socket) ? adminStateFor(socket) : null,
       apps: rt?.apps ?? null,
       youtube: rt?.youtube ?? null,
+      party: rt?.party ?? null,
     };
     socket.emit(Events.SYNC, sync);
     if (prev !== homeId) broadcastPresence(prev);
@@ -447,6 +504,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
         else if (evt === Events.IDLE) rt.idle = data as IdleSettings;
         else if (evt === Events.APPS_STATE) rt.apps = data as AppsState;
         else if (evt === Events.YOUTUBE_STATE) rt.youtube = data as YoutubeState;
+        else if (evt === Events.MUSIC_SOURCES_CHANGED && Array.isArray(data)) rt.music = data.length > 0;
         io.to(roomOf(homeId)).emit(evt, data);
       });
     }
@@ -620,6 +678,21 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       reply(ack, { ok: true, data: adminStateFor(socket) });
     });
 
+    socket.on(Events.PARTY_SET, (payload: { on?: boolean } | undefined, ack?: AckFn) => {
+      const me = homeOwner(Events.PARTY_SET, ack);
+      if (!me) return;
+      const on = Boolean(payload?.on);
+      const was = !!runtime(me.homeId).party;
+      const party = setParty(me.homeId, on);
+      if (on !== was) {
+        io.to(roomOf(me.homeId)).emit(Events.TOAST, {
+          kind: 'info',
+          message: on ? 'Гостевой джукбокс включён: QR-код — в углу телевизора' : 'Гостевой джукбокс выключен',
+        });
+      }
+      reply(ack, { ok: true, data: party });
+    });
+
     socket.on(Events.TV_UNPAIR, (_d: unknown, ack?: AckFn) => {
       const me = homeOwner(Events.TV_UNPAIR, ack);
       if (!me) return;
@@ -719,5 +792,17 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     presence,
     kickAccount,
     broadcastAdmin,
+    relayToHome,
+    party: (code) => {
+      const c = normalizeLinkCode(code);
+      if (c.length < 6) return null;
+      for (const [homeId, rt] of runtimes) {
+        if (rt.party?.code !== c) continue;
+        const home = store.getHome(homeId);
+        if (!home) return null;
+        return { homeId, homeName: home.name, party: rt.party, player: rt.player, tvOnline: !!rt.tv, music: rt.music };
+      }
+      return null;
+    },
   };
 }

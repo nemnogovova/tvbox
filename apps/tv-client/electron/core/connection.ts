@@ -21,15 +21,24 @@ export class Connection extends EventEmitter {
   publicUrl = '';
   error: string | undefined;
 
-  constructor(private readonly config: ConfigStore) {
+  /** @param base where the server really is (the built-in one in local mode) */
+  constructor(
+    private readonly config: ConfigStore,
+    private readonly base: () => string | null = () => config.value.serverUrl,
+  ) {
     super();
+  }
+
+  get local(): boolean {
+    return this.config.value.serverUrl === 'local';
   }
 
   status(): TvStatus {
     return {
       conn: this.state,
       serverUrl: this.config.value.serverUrl,
-      publicUrl: this.publicUrl || this.config.value.serverUrl,
+      publicUrl: this.publicUrl || this.base() || '',
+      local: this.local,
       tvName: this.config.value.tvName,
       pairing: this.pairing,
       paired: Boolean(this.config.value.token),
@@ -64,8 +73,14 @@ export class Connection extends EventEmitter {
 
   start(): void {
     this.stop();
-    const url = this.config.value.serverUrl;
+    const url = this.base();
+    const why = this.error;
     this.setState('connecting');
+    if (!url) {
+      // local mode and the built-in server could not start
+      this.setState('offline', why || 'Не удалось запустить сервер на этом компьютере');
+      return;
+    }
     const s = io(url, {
       transports: ['websocket', 'polling'],
       reconnection: true,
@@ -156,7 +171,7 @@ export class Connection extends EventEmitter {
 
   private async fetchPublicUrl(): Promise<void> {
     try {
-      const res = await fetch(`${this.config.value.serverUrl}/api/config`);
+      const res = await fetch(`${this.base()}/api/config`);
       const body = (await res.json()) as { publicUrl?: string };
       if (body.publicUrl) {
         this.publicUrl = body.publicUrl;
@@ -170,7 +185,7 @@ export class Connection extends EventEmitter {
   async iceServers(): Promise<IceServerLike[]> {
     const fallback: IceServerLike[] = [{ urls: ['stun:stun.l.google.com:19302'] }];
     try {
-      const res = await fetch(`${this.config.value.serverUrl}/api/ice`, {
+      const res = await fetch(`${this.base()}/api/ice`, {
         headers: { Authorization: `Bearer ${this.config.value.token}` },
       });
       const body = (await res.json()) as { ok: boolean; iceServers?: IceServerLike[] };

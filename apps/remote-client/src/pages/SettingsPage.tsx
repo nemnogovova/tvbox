@@ -1,59 +1,31 @@
 import { useEffect, useState } from 'react';
 import {
-  Crown,
   FolderPlus,
-  KeyRound,
   Link2,
-  LogOut,
   Moon,
   Power,
   RefreshCw,
   RotateCw,
   Server,
-  Shield,
   Smartphone,
-  Trash2,
   Tv,
   Unplug,
-  UserPlus,
   X,
 } from 'lucide-react';
-import { Events, normalizeLinkCode, type IndexerKind, type IndexerStatus, type PowerAction, type TvSettings } from '@tvbox/shared';
-import { Clapperboard, Download, PlugZap } from 'lucide-react';
-import { act, changeServer, isOwner, request, signOut, useStore, errorText, toast } from '../store/store';
+import { Events, normalizeLinkCode, type IndexerKind, type IndexerStatus, type PowerAction, type SponsorSkipMode, type TvSettings } from '@tvbox/shared';
+import { FastForward, FolderOpen, Minus, MonitorCog, Plus } from 'lucide-react';
+import { useTvSettings } from '../store/tvSettings';
+import { Clapperboard, Download, House, Globe, PlugZap } from 'lucide-react';
+import { act, changeServer, isOwner, request, useStore, errorText, toast } from '../store/store';
 import { Section, Spinner, Toggle, cx } from '../components/ui';
 import { navigate } from '../components/LinkPage';
 import { hostOf } from '../components/AuthScreen';
-import { IdleEditor } from '../components/IdleEditor';
-import { AccountCard, AppsCard, TvExtrasCard } from '../components/AccountSettings';
-import { HomeCard, ServerCard } from '../components/Homes';
 import { getPref, setPref } from '../lib/config';
 import { isNative, openExternal, setVolumeKeysEnabled, startBackgroundControl, stopBackgroundControl } from '../lib/native';
 import { hapticsAvailable, hapticsEnabled, setHapticsEnabled } from '../lib/haptics';
 import { getToken } from '../lib/config';
-import { googleSignOut } from '../lib/google';
 
-export function SettingsPage({ onOpenMusic }: { onOpenMusic?: () => void }) {
-  const owner = useStore(isOwner);
-  return (
-    <div className="flex flex-col gap-4">
-      <h1 className="h-page">Настройки</h1>
-      <AccountCard onOpenMusic={onOpenMusic} />
-      <HomeCard />
-      <TvCard />
-      {owner && <TvExtrasCard />}
-      <LinkDeviceCard />
-      <ServerCard />
-      {owner && <TvSettingsCard />}
-      {owner && <IndexerCard />}
-      {owner && <IdleEditor />}
-      <AppsCard />
-      <AppCard />
-    </div>
-  );
-}
-
-function TvCard() {
+export function TvPowerCard() {
   const presence = useStore((s) => s.presence);
   const owner = useStore(isOwner);
   const [confirm, setConfirm] = useState<PowerAction | 'unpair' | null>(null);
@@ -134,7 +106,7 @@ function TvCard() {
   );
 }
 
-function LinkDeviceCard() {
+export function LinkDeviceCard() {
   const [code, setCode] = useState('');
   return (
     <Section title="Подключить по коду" icon={<Link2 size={18} />}>
@@ -162,58 +134,249 @@ function LinkDeviceCard() {
   );
 }
 
-function TvSettingsCard() {
-  const tvOnline = useStore((s) => s.presence.tvConnected);
-  const [s, setS] = useState<TvSettings | null>(null);
-  const [dir, setDir] = useState('');
-  const [saving, setSaving] = useState(false);
-
+/** Loads the TV's settings once the TV is online; null while loading / offline. */
+export function useTvSettingsLoaded(): TvSettings | null {
+  const tvOnline = useStore((st) => st.presence.tvConnected);
+  const s = useTvSettings((st) => st.s);
+  const load = useTvSettings((st) => st.load);
   useEffect(() => {
-    if (!tvOnline) return;
-    void request<TvSettings>(Events.TV_SETTINGS_GET).then((r) => r.ok && r.data && setS(r.data));
-  }, [tvOnline]);
+    if (tvOnline) void load();
+  }, [tvOnline, load]);
+  return tvOnline ? s : null;
+}
 
-  if (!tvOnline) return null;
-  if (!s)
-    return (
-      <Section title="Настройки ТВ-клиента" icon={<KeyRound size={18} />}>
+function Loading({ title, icon }: { title: string; icon: React.ReactNode }) {
+  const tvOnline = useStore((st) => st.presence.tvConnected);
+  return (
+    <Section title={title} icon={icon}>
+      {tvOnline ? (
         <div className="flex justify-center py-4">
           <Spinner />
         </div>
-      </Section>
-    );
+      ) : (
+        <p className="text-sm text-fg-dim">Телевизор не в сети — настройки появятся, когда он подключится.</p>
+      )}
+    </Section>
+  );
+}
 
-  const save = async (patch: Partial<TvSettings>) => {
-    const next = { ...s, ...patch };
-    setS(next);
-    setSaving(true);
-    const r = await request<TvSettings>(Events.TV_SETTINGS_UPDATE, patch);
-    setSaving(false);
-    if (!r.ok) toast(errorText(r.error), 'error');
-    else if (r.data) setS(r.data);
-  };
-
+/** One switch with a title and an explanation. */
+export function SettingRow({ title, text, children }: { title: string; text?: string; children: React.ReactNode }) {
   return (
-    <Section title="Настройки ТВ-клиента" icon={<KeyRound size={18} />} right={saving ? <Spinner size={16} /> : null}>
-      <div className="flex flex-col gap-4">
+    <div className="flex items-center gap-4">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-semibold">{title}</div>
+        {text && <div className="text-xs leading-snug text-fg-dim">{text}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const SCALES = [
+  { v: 0.8, label: 'S' },
+  { v: 1, label: 'M' },
+  { v: 1.2, label: 'L' },
+  { v: 1.45, label: 'XL' },
+];
+
+/** How TVBox sits on the TV: interface size, whole PC or a second screen, autostart. */
+/** Internet server or "home network only" (#17): the TV re-pairs with a new QR code. */
+export function TvServerCard() {
+  const s = useTvSettingsLoaded();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!s?.server) return null; // TV older than 3.3
+  const local = s.server.mode === 'local';
+  const sw = async () => {
+    setBusy(true);
+    await act(Events.TV_SERVER_SET, { url: local ? 'cloud' : 'local' }, 'Телевизор переключается — на экране появится новый QR-код');
+    setBusy(false);
+    setConfirm(false);
+  };
+  return (
+    <Section title="Связь телевизора" icon={local ? <House size={18} /> : <Globe size={18} />}>
+      <p className="text-sm font-semibold">{local ? 'Без интернета — только домашняя сеть' : 'Через интернет-сервер'}</p>
+      <p className="mt-1 text-xs leading-snug text-fg-dim">
+        {local
+          ? `Пульт открывается с самого телевизора: ${hostOf(s.server.url) || 'адрес в домашней сети'}. Работает, пока телефон в той же Wi-Fi сети.`
+          : 'Пульт работает откуда угодно. Если интернет-сервер недоступен, телевизор может работать без него — только в домашней сети.'}
+      </p>
+      {confirm ? (
+        <div className="mt-3 rounded-2xl bg-ink-800 p-3">
+          <p className="text-xs leading-snug text-fg-muted">
+            Телевизор отключится от этого пульта и покажет новый QR-код. Отсканируйте его телефоном{local ? '' : ' в той же Wi-Fi сети'} и войдите{local ? ' в свой аккаунт' : ' — первый аккаунт станет хозяином'}.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button className="btn-soft flex-1 py-2 text-sm" onClick={() => setConfirm(false)}>
+              Отмена
+            </button>
+            <button className="btn-primary flex-1 py-2 text-sm" disabled={busy} onClick={() => void sw()}>
+              {busy ? <Spinner size={14} /> : 'Переключить'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button className="btn-soft mt-3 w-full py-2.5 text-sm" onClick={() => setConfirm(true)}>
+          {local ? 'Подключить к интернет-серверу' : 'Работать без интернета'}
+        </button>
+      )}
+    </Section>
+  );
+}
+
+export function TvScreenCard() {
+  const s = useTvSettingsLoaded();
+  const save = useTvSettings((st) => st.save);
+  const saving = useTvSettings((st) => st.saving > 0);
+  if (!s) return <Loading title="Экран телевизора" icon={<MonitorCog size={18} />} />;
+  const scale = s.uiScale ?? 1;
+  const mode = s.displayMode ?? 'appliance';
+  const others = (s.displays || []).filter((d) => !d.primary);
+  return (
+    <Section title="Экран телевизора" icon={<MonitorCog size={18} />} right={saving ? <Spinner size={16} /> : null}>
+      <div className="flex flex-col gap-5">
         <div>
-          <label className="label">Ключ TMDb API (обложки и описания)</label>
-          <input
-            className="field mt-2 font-mono text-sm"
-            defaultValue={s.tmdbApiKey}
-            placeholder="Ключ v3 или токен v4 с themoviedb.org"
-            onBlur={(e) => e.target.value.trim() !== s.tmdbApiKey && void save({ tmdbApiKey: e.target.value.trim() })}
-          />
-          <p className="mt-1.5 text-xs text-fg-dim">Бесплатно: themoviedb.org → Настройки → API.</p>
+          <div className="flex items-baseline justify-between">
+            <span className="text-sm font-semibold">Размер интерфейса</span>
+            <span className="tabular text-xs font-bold text-fg-muted">{Math.round(scale * 100)}%</span>
+          </div>
+          <p className="text-xs leading-snug text-fg-dim">Меньше — для большого телевизора рядом, больше — если сидите далеко или экран маленький.</p>
+          <div className="mt-3 grid grid-cols-4 gap-2" role="radiogroup" aria-label="Размер интерфейса">
+            {SCALES.map((o) => (
+              <button
+                key={o.v}
+                role="radio"
+                aria-checked={Math.abs(scale - o.v) < 0.01}
+                onClick={() => void save({ uiScale: o.v })}
+                className={cx(
+                  'rounded-2xl border py-2.5 font-extrabold transition',
+                  Math.abs(scale - o.v) < 0.01 ? 'border-ember bg-ember/15 text-ember' : 'border-white/5 bg-ink-800 text-fg-muted hover:text-fg',
+                )}
+                style={{ fontSize: `${12 + o.v * 4}px` }}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button className="icon-btn h-9 w-9 bg-ink-800" aria-label="Мельче" disabled={scale <= 0.6} onClick={() => void save({ uiScale: Math.round((scale - 0.05) * 100) / 100 })}>
+              <Minus size={16} />
+            </button>
+            <span className="flex-1 text-center text-xs text-fg-dim">точнее — по 5%</span>
+            <button className="icon-btn h-9 w-9 bg-ink-800" aria-label="Крупнее" disabled={scale >= 2} onClick={() => void save({ uiScale: Math.round((scale + 0.05) * 100) / 100 })}>
+              <Plus size={16} />
+            </button>
+          </div>
         </div>
 
         <div>
-          <label className="label">Папки с медиа на ТВ-компьютере</label>
+          <span className="text-sm font-semibold">Как работает компьютер</span>
+          <div className="mt-2 grid gap-2">
+            <ModeOption
+              active={mode === 'appliance'}
+              title="Весь компьютер — TVBox"
+              text="TVBox на весь главный экран и запускается вместе с компьютером. Компьютер становится приставкой."
+              onClick={() => void save({ displayMode: 'appliance' })}
+            />
+            <ModeOption
+              active={mode === 'screen'}
+              title="Только на телевизоре"
+              text={
+                others.length
+                  ? 'TVBox открывается на телевизоре, а монитор, мышь и клавиатура остаются для работы.'
+                  : 'Подключите телевизор по HDMI вторым экраном — TVBox переедет на него сам. Пока второго экрана нет, TVBox будет обычным окном.'
+              }
+              onClick={() => void save({ displayMode: 'screen' })}
+            />
+          </div>
+          {mode === 'screen' && others.length > 1 && (
+            <select className="field mt-2" value={s.displayId ?? ''} onChange={(e) => void save({ displayId: Number(e.target.value) })}>
+              <option value="" disabled>
+                Выберите экран
+              </option>
+              {others.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label} · {d.width}×{d.height}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <SettingRow title="Запуск вместе с Windows" text="Включили компьютер — сразу TVBox, без рабочего стола">
+          <Toggle checked={s.autostart} onChange={(v) => void save({ autostart: v })} />
+        </SettingRow>
+      </div>
+    </Section>
+  );
+}
+
+function ModeOption({ active, title, text, onClick }: { active: boolean; title: string; text: string; onClick: () => void }) {
+  return (
+    <button
+      role="radio"
+      aria-checked={active}
+      onClick={onClick}
+      className={cx('flex items-start gap-3 rounded-2xl border p-3.5 text-left transition', active ? 'border-ember/60 bg-ember/10' : 'border-white/5 bg-ink-800 hover:border-white/15')}
+    >
+      <span className={cx('mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2', active ? 'border-ember' : 'border-fg-dim')}>
+        {active && <span className="h-2.5 w-2.5 rounded-full bg-ember" />}
+      </span>
+      <span>
+        <span className="block text-sm font-bold">{title}</span>
+        <span className="mt-0.5 block text-xs leading-snug text-fg-muted">{text}</span>
+      </span>
+    </button>
+  );
+}
+
+const SPONSOR_OPTIONS: { value: SponsorSkipMode; title: string; text: string }[] = [
+  { value: 'button', title: 'Кнопка «Пропустить»', text: 'На пульте и в уведомлении появляется большая кнопка, пока идёт вставка' },
+  { value: 'auto', title: 'Пропускать сами', text: 'TVBox перематывает вставку и коротко сообщает об этом' },
+  { value: 'off', title: 'Не трогать', text: 'Смотреть как есть' },
+];
+
+/** Ads the authors cut into their videos (SponsorBlock). */
+export function YoutubeAdsCard() {
+  const s = useTvSettingsLoaded();
+  const save = useTvSettings((st) => st.save);
+  const owner = useStore(isOwner);
+  if (!s) return <Loading title="Реклама внутри роликов" icon={<FastForward size={18} />} />;
+  const mode = s.sponsorSkip ?? 'button';
+  return (
+    <Section title="Реклама внутри роликов" icon={<FastForward size={18} />}>
+      <p className="mb-3 text-sm leading-relaxed text-fg-muted">
+        Рекламу YouTube TVBox убирает всегда. А эта — вшита автором прямо в видео: спонсоры, «подпишитесь», реклама своего мерча. Где она — знает открытая база SponsorBlock.
+      </p>
+      <div className="grid gap-2" role="radiogroup" aria-label="Реклама внутри роликов">
+        {SPONSOR_OPTIONS.map((o) => (
+          <ModeOption key={o.value} active={mode === o.value} title={o.title} text={o.text} onClick={() => owner && void save({ sponsorSkip: o.value })} />
+        ))}
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-fg-dim">TVBox не сообщает базе, что вы смотрите: запрос идёт по первым символам хеша ролика.</p>
+    </Section>
+  );
+}
+
+/** Library: TMDb key, folders on the TV PC, downloads, language. */
+export function MediaSettingsCard() {
+  const s = useTvSettingsLoaded();
+  const save = useTvSettings((st) => st.save);
+  const saving = useTvSettings((st) => st.saving > 0);
+  const [dir, setDir] = useState('');
+  if (!s) return <Loading title="Медиатека на ТВ" icon={<FolderOpen size={18} />} />;
+
+  return (
+    <Section title="Медиатека на ТВ" icon={<FolderOpen size={18} />} right={saving ? <Spinner size={16} /> : null}>
+      <div className="flex flex-col gap-4">
+        <div>
+          <label className="label">Папки с фильмами и музыкой на ТВ-компьютере</label>
           <div className="mt-2 flex flex-col gap-1.5">
             {s.mediaDirs.map((d) => (
               <div key={d} className="flex items-center gap-2 rounded-xl bg-ink-800 px-3 py-2">
                 <span className="min-w-0 flex-1 truncate font-mono text-xs">{d}</span>
-                <button className="icon-btn h-7 w-7" onClick={() => save({ mediaDirs: s.mediaDirs.filter((x) => x !== d) })}>
+                <button className="icon-btn h-7 w-7" aria-label={`Убрать ${d}`} onClick={() => save({ mediaDirs: s.mediaDirs.filter((x) => x !== d) })}>
                   <X size={14} />
                 </button>
               </div>
@@ -223,11 +386,11 @@ function TvSettingsCard() {
             className="mt-2 flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (dir.trim()) void save({ mediaDirs: [...s.mediaDirs, dir.trim()] }).then(() => setDir(''));
+              if (dir.trim()) void save({ mediaDirs: [...s.mediaDirs, dir.trim()] }).then((ok) => ok && setDir(''));
             }}
           >
-            <input className="field font-mono text-sm" value={dir} onChange={(e) => setDir(e.target.value)} placeholder="D:\Фильмы" />
-            <button className="btn-soft" disabled={!dir.trim()}>
+            <input className="field font-mono text-sm" value={dir} onChange={(e) => setDir(e.target.value)} placeholder="Ещё папка, например E:\Сериалы" />
+            <button className="btn-soft" disabled={!dir.trim()} aria-label="Добавить папку">
               <FolderPlus size={18} />
             </button>
           </form>
@@ -242,16 +405,20 @@ function TvSettingsCard() {
           />
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex items-center gap-3 rounded-2xl bg-ink-800 px-4 py-3">
-            <span className="flex-1 text-sm font-semibold">Запуск вместе с Windows</span>
-            <Toggle checked={s.autostart} onChange={(v) => void save({ autostart: v })} />
-          </div>
-          <select className="field" value={s.language} onChange={(e) => void save({ language: e.target.value })}>
-            <option value="ru-RU">Описания на русском</option>
-            <option value="en-US">Описания на английском</option>
-            <option value="sr-RS">Описания на сербском</option>
+        <div>
+          <label className="label">Обложки и описания</label>
+          <select className="field mt-2" value={s.language} onChange={(e) => void save({ language: e.target.value })}>
+            <option value="ru-RU">На русском</option>
+            <option value="en-US">На английском</option>
+            <option value="sr-RS">На сербском</option>
           </select>
+          <input
+            className="field mt-2 font-mono text-sm"
+            defaultValue={s.tmdbApiKey}
+            placeholder="Ключ TMDb API (v3 или токен v4)"
+            onBlur={(e) => e.target.value.trim() !== s.tmdbApiKey && void save({ tmdbApiKey: e.target.value.trim() })}
+          />
+          <p className="mt-1.5 text-xs text-fg-dim">Ключ нужен для каталога и обложек. Бесплатно: themoviedb.org → Настройки → API.</p>
         </div>
 
         <button className="btn-soft" onClick={() => act(Events.LIBRARY_RESCAN, {}, 'Медиатека обновляется')}>
@@ -262,7 +429,7 @@ function TvSettingsCard() {
   );
 }
 
-function AppCard() {
+export function ConnectionCard() {
   const serverUrl = useStore((s) => s.serverUrl);
   const [volKeys, setVolKeys] = useState(getPref('volumeKeys', true));
   const [haptics, setHaptics] = useState(hapticsEnabled());
@@ -348,7 +515,7 @@ function AppCard() {
 }
 
 /** Torrent search for the catalog: Jackett / Prowlarr (found automatically when installed on the TV PC). */
-function IndexerCard() {
+export function IndexerCard() {
   const tvOnline = useStore((st) => st.presence.tvConnected);
   const [s, setS] = useState<TvSettings | null>(null);
   const [status, setStatus] = useState<IndexerStatus | null>(null);

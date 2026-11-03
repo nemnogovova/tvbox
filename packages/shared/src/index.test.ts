@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { parseMediaName, showKeyFor } from './torrent-parse';
 import { canPerform, canPerformEvent, normalizeEmail } from './roles';
-import { Events } from './events';
-import { classifyLink, extractYouTubeId, extractYouTubeIndex, extractYouTubeList, extractYouTubeStart, formatDuration, normalizeLinkCode, randomCode } from './util';
+import { Events, TV_REQUEST_EVENTS } from './events';
+import { searchScore, searchText, classifyLink, extractYouTubeId, extractYouTubeIndex, extractYouTubeList, extractYouTubeStart, formatDuration, normalizeLinkCode, randomCode } from './util';
 
 describe('parseMediaName', () => {
   it('parses a typical series release', () => {
@@ -83,6 +83,10 @@ describe('roles', () => {
     expect(canPerformEvent('guest', Events.POWER)).toBe(false);
     expect(canPerformEvent('guest', Events.CONTROL)).toBe(true);
     expect(canPerformEvent('guest', 'unknown:event')).toBe(false);
+    // only the owner moves the TV between the internet server and the home network
+    expect(canPerformEvent('guest', Events.TV_SERVER_SET)).toBe(false);
+    expect(canPerformEvent('owner', Events.TV_SERVER_SET)).toBe(true);
+    expect(TV_REQUEST_EVENTS).toContain(Events.TV_SERVER_SET);
   });
 
   it('normalizes email', () => {
@@ -130,5 +134,40 @@ describe('YouTube playlists', () => {
     const u = 'https://www.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG';
     expect(extractYouTubeId(u)).toBeNull();
     expect(classifyLink(u)).toBe('youtube');
+  });
+});
+
+describe('search', () => {
+  it('normalizes text', () => {
+    expect(searchText('Ёлки-палки:  Фильм!')).toBe('елки палки фильм');
+  });
+  it('ranks titles', () => {
+    expect(searchScore('Дюна', 'дюна')).toBe(100);
+    expect(searchScore('Дюна: Часть вторая', 'дюна')).toBe(80);
+    expect(searchScore('Во все тяжкие', 'тяжкие')).toBe(60);
+    expect(searchScore('Во все тяжкие', 'все во')).toBe(40);
+    expect(searchScore('Пикник — Иероглиф', 'иерог')).toBe(60);
+    expect(searchScore('Interstellar', 'stella')).toBe(20);
+    expect(searchScore('Дюна', 'дюна 2')).toBe(0);
+    expect(searchScore('Елки', 'ёлки')).toBe(100);
+    expect(searchScore('', 'x')).toBe(0);
+  });
+});
+
+import { extractTwitch } from './util';
+describe('Twitch links', () => {
+  it('finds channels and broadcasts, skips everything else', () => {
+    expect(extractTwitch('https://www.twitch.tv/LofiGirl')).toEqual({ channel: 'lofigirl' });
+    expect(extractTwitch('twitch.tv/shroud?sr=a')).toEqual({ channel: 'shroud' });
+    expect(extractTwitch('https://m.twitch.tv/videos/2245013456')).toEqual({ video: '2245013456' });
+    expect(extractTwitch('https://www.twitch.tv/shroud/videos/123')).toEqual({ video: '123' });
+    expect(extractTwitch('https://www.twitch.tv/directory/category/just-chatting')).toBeNull();
+    expect(extractTwitch('https://www.twitch.tv/shroud/clip/AbcDef')).toBeNull();
+    expect(extractTwitch('https://www.twitch.tv/')).toBeNull();
+    expect(extractTwitch('shroud')).toBeNull();
+    expect(extractTwitch('@Shroud', true)).toEqual({ channel: 'shroud' });
+    expect(extractTwitch('два слова', true)).toBeNull();
+    expect(classifyLink('https://twitch.tv/lofigirl')).toBe('twitch');
+    expect(classifyLink('https://youtu.be/abc')).toBe('youtube');
   });
 });

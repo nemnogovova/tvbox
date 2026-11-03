@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { net } from 'electron';
 import {
   EMPTY_PLAYER_STATE,
+  extractTwitch,
   extractYouTubeId,
   extractYouTubeIndex,
   extractYouTubeList,
@@ -27,6 +28,7 @@ import type { MusicService } from './music';
 import { decidePlayback, probe, type ProbeResult } from './ffmpeg';
 import { findExternalSubtitles } from './filesystem';
 import type { CastState, PlayerCommand, PlayTarget, RendererReport, SubtitleTrack } from '../../src/bridge';
+import { CATEGORY_NAMES, proxyUrl, type ChannelRec, type IptvService, type IptvStream } from './iptv';
 
 export interface PlayerDeps {
   library: Library;
@@ -39,6 +41,8 @@ export interface PlayerDeps {
   setFullscreen: (v?: boolean) => boolean;
   /** Catalog info attached to a torrent started from the catalog */
   torrentMeta?: (torrentId: string) => TorrentMeta | undefined;
+  /** TV channels */
+  iptv?: IptvService;
 }
 
 const LANG: Record<string, string> = {
@@ -108,6 +112,10 @@ export class PlayerController extends EventEmitter {
   constructor(private readonly d: PlayerDeps) {
     super();
     d.youtube.on('report', (r: RendererReport) => this.onReport(r));
+    // an ad break inside the video starts / ends: the remote shows or hides "Skip"
+    d.youtube.on('segment', () => {
+      if (this.target?.kind === 'youtube') this.emitState(true);
+    });
     // YouTube TV switched videos by itself (the user picked one on the TV, autoplay, end screen)
     d.youtube.on('watch', (videoId: string, title: string, author: string) => {
       const t = this.target;
@@ -181,7 +189,7 @@ export class PlayerController extends EventEmitter {
       fullscreen: this.fullscreen,
       queue: this.queue,
       repeat: this.repeat,
-      hasPrevious: this.history.length > 0,
+      hasPrevious: this.history.length > 0 || this.target?.source === 'iptv',
       hasNext: this.hasNext(),
       updatedAt: Date.now(),
     };
@@ -210,6 +218,7 @@ export class PlayerController extends EventEmitter {
       audioIndex: t.audioIndex,
       artist: t.artist,
       album: t.album,
+      skip: t.kind === 'youtube' ? this.d.youtube.segment || undefined : undefined,
     };
   }
 
@@ -234,6 +243,8 @@ export class PlayerController extends EventEmitter {
   private stallTimes: number[] = [];
   /** set by main: a notice on the TV and the remotes */
   notify?: (message: string, kind: 'info' | 'warning') => void;
+  /** set by main: a Twitch channel was opened (the TV keeps a "recent" list for every phone) */
+  onTwitch?: (channel: string, title?: string) => void;
 
   get mediaActive(): boolean {
     const t = this.target;
@@ -273,6 +284,31 @@ export class PlayerController extends EventEmitter {
       }
     }
 
+    // a TV channel that does not show: its next stream, then an honest message
+    if (this.target.source === 'iptv' && (r.needFallback || r.status === 'error') && this.channel) {
+      const ch = this.channel;
+      this.d.iptv?.markBad(ch.streams[ch.i].url);
+      if (ch.i + 1 < ch.streams.length) {
+        ch.i++;
+        console.log(`[player] channel ${ch.rec.name}: trying stream ${ch.i + 1}/${ch.streams.length}`);
+        this.load(this.channelTarget(newKey(), ch.rec, ch.streams[ch.i]));
+        return;
+      }
+      console.log(`[player] channel ${ch.rec.name}: no stream works`);
+      this.report = { ...r, needFallback: false, status: 'error', error: 'Канал сейчас не показывает — попробуйте другой' };
+      this.notify?.(`«${ch.rec.name}» сейчас не показывает — выберите другой канал`, 'warning');
+      this.emitState(true);
+      return;
+    }
+    // Twitch: the channel is not live / twitch.tv unreachable — say it once, in words
+    if (this.target.source === 'twitch' && r.status === 'error' && prevStatus !== 'error') {
+      const who = this.target.title;
+      const text = r.error === 'twitch_offline' ? `${who} сейчас не в эфире` : 'Twitch не открылся — нет связи с twitch.tv';
+      this.report = { ...r, error: text };
+      this.notify?.(text, 'warning');
+      this.emitState(true);
+      return;
+    }
     if (r.needFallback) {
       if (this.target.fallback) {
         console.log('[player] switching to transcoding');
@@ -351,6 +387,7 @@ export class PlayerController extends EventEmitter {
     if (this.queue.length || (this.repeat === 'all' && this.cycle.length)) return true;
     const t = this.target;
     if (!t || t.kind === 'youtube') return false;
+    if (t.source === 'iptv') return true;
     if (this.nextCache?.key === t.key) return this.nextCache.v;
     const v = !!(t.mediaId && this.d.library.nextEpisode(t.mediaId)) || !!this.nextTorrentEpisode();
     this.nextCache = { key: t.key, v };
@@ -394,7 +431,8 @@ export class PlayerController extends EventEmitter {
         return this.play(cmd.request);
       case 'QUEUE_ADD': {
         if (!this.target && !this.cast.active) return this.play(cmd.request);
-        this.queue.push({ id: newKey(), title: await this.titleFor(cmd.request), request: cmd.request });
+        const by = typeof cmd.by === 'string' && cmd.by.trim() ? cmd.by.trim().slice(0, 24) : undefined;
+        this.queue.push({ id: newKey(), title: await this.titleFor(cmd.request), request: cmd.request, ...(by ? { by } : {}) });
         this.emitState(true);
         if (this.queue.length === 1) this.prefetchNext();
         return { ok: true };
@@ -435,11 +473,15 @@ export class PlayerController extends EventEmitter {
         this.emitState(true);
         this.prefetchNext();
         return { ok: true };
+      case 'SKIP_SEGMENT':
+        if (this.target?.kind !== 'youtube' || !this.d.youtube.skipSegment()) return { ok: false, error: 'nothing_to_skip' };
+        return { ok: true };
       case 'REPEAT':
         this.repeat = cmd.mode === 'one' || cmd.mode === 'all' ? cmd.mode : 'off';
         this.emitState(true);
         return { ok: true };
       case 'PREVIOUS': {
+        if (this.target?.source === 'iptv') return this.switchChannel(-1);
         if ((this.report?.position ?? 0) > 5 || !this.history.length) {
           if (!this.target) return { ok: false, error: 'nothing' };
           this.cmd({ type: 'seek', position: 0 });
@@ -459,6 +501,7 @@ export class PlayerController extends EventEmitter {
         this.emitState(true);
         return { ok: true };
       case 'NEXT':
+        if (this.target?.source === 'iptv' && !this.queue.length) return this.switchChannel(1);
         return this.advance();
       case 'STOP':
         if (this.cast.active) this.d.send('cast:stop');
@@ -565,7 +608,35 @@ export class PlayerController extends EventEmitter {
     }
   }
 
+  /** The channel being played and which of its streams is on (the next one is tried when it fails). */
+  private channel: { rec: ChannelRec; streams: IptvStream[]; i: number } | null = null;
+
+  /** Channel up / down on the remote. */
+  private switchChannel(step: 1 | -1): Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } {
+    const cur = this.channel?.rec.id;
+    const next = cur ? this.d.iptv?.neighbor(cur, step) : undefined;
+    if (!next) return { ok: false, error: 'queue_empty' };
+    return this.play({ source: 'iptv', channelId: next.id, title: next.name }, { keepHistory: true });
+  }
+
+  private channelTarget(key: string, rec: ChannelRec, s: IptvStream): PlayTarget {
+    const cats = rec.categories.map((c) => CATEGORY_NAMES[c] || c).slice(0, 2).join(', ');
+    return {
+      key,
+      kind: 'video',
+      source: 'iptv',
+      url: proxyUrl(this.d.server.base, s),
+      hls: true,
+      live: true,
+      channelId: rec.id,
+      title: rec.name,
+      subtitle: ['ТВ-канал', cats, rec.playlist].filter(Boolean).join(' · '),
+      poster: rec.logo,
+    };
+  }
+
   private async titleFor(req: PlayRequest): Promise<string> {
+    if (req.source === 'iptv' && req.channelId) return this.d.iptv?.get(req.channelId)?.name || 'ТВ-канал';
     if (req.source === 'music' && req.track) return req.track.artist ? `${req.track.title} · ${req.track.artist}` : req.track.title;
     if (req.title) return req.title;
     if (req.mediaId) return this.d.library.get(req.mediaId)?.title || 'Видео';
@@ -610,6 +681,25 @@ export class PlayerController extends EventEmitter {
       return t;
     }
 
+    if (req.source === 'twitch') {
+      const tw = req.channel ? extractTwitch(req.channel, true) : extractTwitch(req.url || '');
+      if (!tw) throw new Error('bad_twitch_link');
+      if (tw.channel) this.onTwitch?.(tw.channel, req.title);
+      return {
+        key,
+        kind: 'twitch',
+        source: 'twitch',
+        twitchChannel: tw.channel,
+        twitchVideo: tw.video,
+        live: !!tw.channel,
+        // Twitch's public preview picture of a live channel (the remote shows it as the poster)
+        poster: tw.channel ? `https://static-cdn.jtvnw.net/previews-ttv/live_user_${tw.channel}-640x360.jpg` : undefined,
+        title: req.title || (tw.channel ? tw.channel : 'Запись трансляции'),
+        subtitle: tw.channel ? 'Twitch · прямой эфир' : 'Twitch · запись',
+        startAt: req.startAt,
+      };
+    }
+
     if (req.source === 'music') {
       const tr = req.track;
       if (!tr) throw new Error('bad_track');
@@ -630,6 +720,14 @@ export class PlayerController extends EventEmitter {
         duration: tr.duration,
         startAt: req.startAt,
       };
+    }
+
+    if (req.source === 'iptv') {
+      const rec = req.channelId ? this.d.iptv?.get(req.channelId) : undefined;
+      if (!rec || !this.d.iptv) throw new Error('channel_not_found');
+      const streams = this.d.iptv.streamsFor(rec);
+      this.channel = { rec, streams, i: 0 };
+      return this.channelTarget(key, rec, streams[0]);
     }
 
     if (req.source === 'url') {

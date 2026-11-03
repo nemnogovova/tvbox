@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { AppWindow, Cast, Clapperboard, Download, Gamepad2, LayoutGrid, Library, Music2, Settings } from 'lucide-react';
+import { AppWindow, Clapperboard, Gamepad2, LayoutGrid, Library, Music2 } from 'lucide-react';
 import { Events } from '@tvbox/shared';
 import { act, isOwner, serverOutdated, useStore } from '../store/store';
 import { APP_VERSION, newerVersion } from '../lib/releases';
@@ -7,27 +7,11 @@ import { useCast } from '../store/cast';
 import { Logo } from './AuthScreen';
 import { TvStatusPill, cx } from './ui';
 
-export type Tab = 'remote' | 'catalog' | 'library' | 'music' | 'apps' | 'downloads' | 'cast' | 'settings';
-type NavTab = Tab | 'more';
+import type { Tab } from '../store/nav';
 
-/** Tabs that live under "Ещё" on phones */
-export const MORE_TABS: Tab[] = ['downloads', 'cast', 'settings'];
-
-const NAV: { tab: Tab; label: string; short?: string; icon: typeof Library }[] = [
+const NAV: { tab: Tab; label: string; icon: typeof Library }[] = [
   { tab: 'remote', label: 'Пульт', icon: Gamepad2 },
-  { tab: 'catalog', label: 'Каталог', icon: Clapperboard },
-  { tab: 'library', label: 'Медиатека', icon: Library },
-  { tab: 'music', label: 'Музыка', icon: Music2 },
-  { tab: 'apps', label: 'Приложения', short: 'Игры', icon: AppWindow },
-  { tab: 'downloads', label: 'Загрузки', icon: Download },
-  { tab: 'cast', label: 'Трансляция', short: 'Экран', icon: Cast },
-  { tab: 'settings', label: 'Настройки', icon: Settings },
-];
-
-const MOBILE_NAV: { tab: NavTab; label: string; icon: typeof Library }[] = [
-  { tab: 'remote', label: 'Пульт', icon: Gamepad2 },
-  { tab: 'catalog', label: 'Каталог', icon: Clapperboard },
-  { tab: 'library', label: 'Медиатека', icon: Library },
+  { tab: 'watch', label: 'Смотреть', icon: Clapperboard },
   { tab: 'music', label: 'Музыка', icon: Music2 },
   { tab: 'apps', label: 'Игры', icon: AppWindow },
   { tab: 'more', label: 'Ещё', icon: LayoutGrid },
@@ -88,20 +72,22 @@ export function Shell({
   onTab,
   content,
   remote,
-  lastMore = 'settings',
+  title,
 }: {
   tab: Tab;
   onTab: (t: Tab) => void;
   content: ReactNode;
   remote: ReactNode;
-  lastMore?: Tab;
+  /** Header on phones (the page's own heading is hidden there) */
+  title?: string;
 }) {
   const desktop = useIsDesktop();
   const activeDownloads = useStore((s) => s.torrents.filter((t) => t.status === 'downloading' || t.status === 'metadata').length);
   const casting = useCast((s) => !!s.session);
+  const party = useStore((s) => !!s.party);
   const user = useStore((s) => s.user);
-  const badge = (t: NavTab) =>
-    t === 'downloads' && activeDownloads ? activeDownloads : t === 'cast' && casting ? '●' : t === 'more' && (activeDownloads || casting) ? '●' : null;
+  /** a dot on a tab: something is going on there */
+  const badge = (t: Tab): string | number | null => (t === 'watch' && activeDownloads ? activeDownloads : t === 'more' && (casting || party) ? '●' : null);
 
   if (desktop) {
     return (
@@ -142,7 +128,6 @@ export function Shell({
   }
 
   const current = NAV.find((n) => n.tab === tab);
-  const activeNav: NavTab = MORE_TABS.includes(tab) ? 'more' : tab;
   return (
     <div className="flex h-full flex-col">
       <header
@@ -150,7 +135,7 @@ export function Shell({
         style={{ paddingTop: 'calc(var(--safe-top) + 12px)' }}
       >
         <Logo size={28} />
-        <span className="flex-1 text-base font-extrabold">{tab === 'remote' ? 'TVBox' : current?.label}</span>
+        <span className="min-w-0 flex-1 truncate text-base font-extrabold">{tab === 'remote' ? 'TVBox' : title || current?.label}</span>
         <TvStatusPill />
       </header>
       <main className="flex-1 overflow-y-auto">
@@ -163,18 +148,19 @@ export function Shell({
         className="fixed inset-x-0 bottom-0 z-40 border-t border-white/5 bg-ink-900/90 backdrop-blur-xl"
         style={{ paddingBottom: 'var(--safe-bottom)' }}
       >
-        <div className="mx-auto grid max-w-2xl grid-cols-6">
-          {MOBILE_NAV.map(({ tab: t, label, icon: Icon }) => (
+        <div className="mx-auto grid max-w-2xl grid-cols-5">
+          {NAV.map(({ tab: t, label, icon: Icon }) => (
             <button
               key={t}
-              onClick={() => onTab(t === 'more' ? (MORE_TABS.includes(tab) ? tab : lastMore) : t)}
-              className={cx('relative flex min-w-0 flex-col items-center gap-1 pb-2.5 pt-3 text-[10px] font-bold transition', activeNav === t ? 'text-fg' : 'text-fg-dim')}
+              onClick={() => onTab(t)}
+              aria-current={tab === t ? 'page' : undefined}
+              className={cx('relative flex min-w-0 flex-col items-center gap-1 pb-2.5 pt-3 text-[11px] font-bold transition', tab === t ? 'text-fg' : 'text-fg-dim')}
             >
-              <span className={cx('flex h-8 w-12 items-center justify-center rounded-full transition', activeNav === t && 'bg-ember/15 text-ember')}>
-                <Icon size={21} strokeWidth={activeNav === t ? 2.4 : 2} />
+              <span className={cx('flex h-8 w-14 items-center justify-center rounded-full transition', tab === t && 'bg-ember/15 text-ember')}>
+                <Icon size={21} strokeWidth={tab === t ? 2.4 : 2} />
               </span>
               {label}
-              {badge(t) && <span className="absolute right-[18%] top-2 h-2 w-2 rounded-full bg-ember" />}
+              {badge(t) && <span className="absolute right-[24%] top-2.5 h-2 w-2 rounded-full bg-ember" />}
             </button>
           ))}
         </div>

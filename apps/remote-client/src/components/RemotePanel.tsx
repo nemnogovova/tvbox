@@ -37,7 +37,9 @@ import {
   MousePointer2,
   XCircle,
 } from "lucide-react";
-import { Events, formatDuration, type PlayerState } from "@tvbox/shared";
+import { Events, SPONSOR_LABELS, formatDuration, type PlayerState } from "@tvbox/shared";
+import { FastForward, Home, LayoutGrid, Store, Twitch, Undo2 } from "lucide-react";
+import { ANDROID_WINDOW } from "../pages/AndroidPage";
 import {
   act,
   control,
@@ -73,6 +75,8 @@ const SOURCE_META: Record<
   url: { label: "Ссылка", icon: Link2 },
   webrtc: { label: "Трансляция", icon: Radio },
   music: { label: "Музыка", icon: Music2 },
+  iptv: { label: "ТВ-канал", icon: Tv },
+  twitch: { label: "Twitch", icon: Twitch },
 };
 
 export function RemotePanel({ compact }: { compact?: boolean }) {
@@ -82,6 +86,7 @@ export function RemotePanel({ compact }: { compact?: boolean }) {
   return (
     <div className="flex flex-col gap-4">
       <AppOnScreenCard />
+      <SkipAdCard />
       {!ytBrowsing && <NowPlaying />}
       {yt && <YouTubeCard />}
       <VolumeCard />
@@ -90,6 +95,38 @@ export function RemotePanel({ compact }: { compact?: boolean }) {
       <QueueCard />
       {!compact && <HotkeysHint />}
     </div>
+  );
+}
+
+/**
+ * An ad the author cut into the video is playing (SponsorBlock): one big button to jump over it.
+ * It sits on top of everything — the whole point is to press it without looking for it.
+ */
+function SkipAdCard() {
+  const skip = useStore((s) => (s.presence.tvConnected ? s.player.skip : undefined));
+  const [busy, setBusy] = useState(false);
+  if (!skip) return null;
+  const len = Math.max(0, skip.end - skip.start);
+  return (
+    <button
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        await control({ type: "SKIP_SEGMENT" });
+        setBusy(false);
+      }}
+      className="flex w-full animate-rise items-center gap-4 rounded-3xl bg-ember px-5 py-4 text-left text-ink-950 shadow-glow transition active:scale-[0.98] disabled:opacity-70"
+    >
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-ink-950/15">
+        <FastForward size={26} fill="currentColor" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-lg font-extrabold leading-tight">Пропустить рекламу</span>
+        <span className="block truncate text-sm font-semibold opacity-75">
+          {SPONSOR_LABELS[skip.category]} · {formatDuration(len)}
+        </span>
+      </span>
+    </button>
   );
 }
 
@@ -129,11 +166,11 @@ function NowPlaying() {
           <div
             className={cx(
               "relative flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-750 text-fg-dim",
-              music || p.source === "youtube" ? "h-20 w-20" : "h-20 w-14",
+              music || p.source === "youtube" || p.source === "iptv" ? "h-20 w-20" : "h-20 w-14",
             )}
           >
             {poster ? (
-              <img src={poster} alt="" className="h-full w-full object-cover" />
+              <img src={poster} alt="" className={cx("h-full w-full", p.source === "iptv" ? "object-contain p-2" : "object-cover")} />
             ) : (
               <Icon size={24} />
             )}
@@ -453,7 +490,7 @@ function VolumeCard() {
   }, [drag]);
 
   return (
-    <div className="panel flex items-center gap-2 px-3 py-3">
+    <div className="panel flex items-center gap-1.5 px-2.5 py-3 min-[360px]:gap-2 min-[360px]:px-3">
       <button
         className={cx("icon-btn", p.muted && "text-ember")}
         disabled={!tvOnline}
@@ -466,6 +503,7 @@ function VolumeCard() {
         className="icon-btn h-10 w-10 sm:hidden"
         disabled={!tvOnline}
         onClick={() => control({ type: "VOLUME_STEP", delta: -0.05 })}
+        aria-label="Тише"
       >
         <Minus size={18} />
       </button>
@@ -485,10 +523,12 @@ function VolumeCard() {
         className="icon-btn h-10 w-10 sm:hidden"
         disabled={!tvOnline}
         onClick={() => control({ type: "VOLUME_STEP", delta: 0.05 })}
+        aria-label="Громче"
       >
         <Plus size={18} />
       </button>
-      <span className="tabular w-11 text-right text-sm font-bold text-fg-muted">
+      {/* on the narrowest phones the slider needs the room more than the number */}
+      <span className="tabular hidden w-10 text-right text-sm font-bold text-fg-muted min-[360px]:inline">
         {Math.round((p.muted ? 0 : vol) * 100)}
       </span>
     </div>
@@ -642,6 +682,7 @@ function AppOnScreenCard() {
       ? apps.windows.find((w) => w.foreground)
       : undefined;
   if (!front) return null;
+  if (front.title === ANDROID_WINDOW) return <AndroidOnScreenCard />;
   return (
     <div className="panel relative overflow-hidden p-4">
       <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-ember/0 via-ember to-ember/0" />
@@ -692,6 +733,59 @@ function AppOnScreenCard() {
       </div>
       {pad && <DPad className="mt-5" />}
       <Touchpad open={touchpad} onClose={() => setTouchpad(false)} />
+    </div>
+  );
+}
+
+/** Android (Google TV) is on the TV: its remote — D-pad, back, home, play, typing. */
+function AndroidOnScreenCard() {
+  const [text, setText] = useState("");
+  const key = (k: string) => void act(Events.ANDROID_KEY, { key: k });
+  const small = "btn-soft h-12 flex-col gap-0.5 px-1 py-1 text-[11px]";
+  return (
+    <div className="panel relative overflow-hidden p-4">
+      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#3ddc84]/0 via-[#3ddc84] to-[#3ddc84]/0" />
+      <div className="flex items-center gap-3">
+        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#3ddc84]/15 text-[#3ddc84]">
+          <Store size={20} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="label">На экране ТВ</div>
+          <div className="text-[15px] font-bold">Android</div>
+        </div>
+        <button className="btn-soft px-3 py-2 text-xs" onClick={() => key("tvbox")}>
+          <MonitorUp size={15} /> TVBox
+        </button>
+      </div>
+      <DPad className="mt-5" />
+      <div className="mt-4 grid grid-cols-4 gap-2">
+        <button className={small} onClick={() => key("back")}>
+          <Undo2 size={17} /> Назад
+        </button>
+        <button className={small} onClick={() => key("home")}>
+          <Home size={17} /> Домой
+        </button>
+        <button className={small} onClick={() => key("playpause")}>
+          <Play size={17} /> Пауза
+        </button>
+        <button className={small} onClick={() => key("apps")}>
+          <LayoutGrid size={17} /> Прилож.
+        </button>
+      </div>
+      <form
+        className="mt-3 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!text) return;
+          void control({ type: "TEXT", text });
+          setText("");
+        }}
+      >
+        <input className="field h-11 min-w-0 flex-1" value={text} onChange={(e) => setText(e.target.value)} placeholder="Текст в поле на ТВ" enterKeyHint="send" />
+        <button className="btn-primary h-11 px-4 text-sm" disabled={!text}>
+          Ввести
+        </button>
+      </form>
     </div>
   );
 }

@@ -14,6 +14,9 @@ export interface BackendConfig {
   sessionSecret: string;
   deviceToken: string;
   turnSecret: string;
+  /** Twitch application (dev.twitch.tv): search, popular and live channels */
+  twitchClientId: string;
+  twitchClientSecret: string;
   turnHost: string;
   dataDir: string;
   staticDir: string;
@@ -57,6 +60,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
     sessionSecret: (env.SESSION_SECRET || '').trim() || readOrCreateSecret(dataDir),
     deviceToken: (env.DEVICE_TOKEN || '').trim(),
     turnSecret: (env.TURN_SECRET || '').trim(),
+    twitchClientId: (env.TWITCH_CLIENT_ID || '').trim(),
+    twitchClientSecret: (env.TWITCH_CLIENT_SECRET || '').trim(),
     turnHost: (env.TURN_HOST || '').trim(),
     dataDir,
     staticDir: path.resolve(env.STATIC_DIR || path.resolve(__dirname, '..', '..', 'remote-client', 'dist')),

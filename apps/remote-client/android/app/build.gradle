@@ -7,8 +7,8 @@ android {
         applicationId "com.nemnogovova.tvbox"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 30201
-        versionName "3.2.1"
+        versionCode 30302
+        versionName "3.3.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -18,7 +18,7 @@ android {
     }
     signingConfigs {
         tvbox {
-            storeFile file('C:/Users/nemnogovova/Desktop/tvbox/.android-release.jks')
+            storeFile file('../../../../.android-release.jks')
             storePassword '397666ea4c41eac03485f969'
             keyAlias 'tvbox'
             keyPassword '397666ea4c41eac03485f969'

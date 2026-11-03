@@ -11,6 +11,9 @@ const tv = path.join(root, 'apps', 'tv-client');
 const rel = path.join(tv, 'release');
 const run = (cmd) => execSync(cmd, { cwd: tv, stdio: 'inherit', shell: true });
 
+// the phone remote ships inside the TV app: in "no internet server" mode the TV serves it itself
+execSync('npm run build:remote', { cwd: root, stdio: 'inherit', shell: true });
+if (!fs.existsSync(path.join(root, 'apps', 'remote-client', 'dist', 'index.html'))) throw new Error('remote-client/dist is missing');
 run('npm run build');
 
 // clean up previous builds; whatever is locked stays

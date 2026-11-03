@@ -165,7 +165,8 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="inline-flex rounded-2xl bg-ink-800 p-1">
+    // wraps instead of hiding the last options behind the screen edge on narrow phones
+    <div className="inline-flex max-w-full flex-wrap gap-y-1 rounded-2xl bg-ink-800 p-1">
       {options.map((o) => (
         <button
           key={o.value}

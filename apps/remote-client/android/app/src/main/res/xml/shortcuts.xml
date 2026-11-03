@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Direct Share: "На телевизор" sits in the top row of Android's share sheet (Android 10+),
+  next to the people you message most — one tap instead of looking for TVBox in the app list.
+  The dynamic shortcut itself is published by MainActivity.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="com.nemnogovova.tvbox.MainActivity">
+        <data android:mimeType="text/plain" />
+        <category android:name="com.nemnogovova.tvbox.SHARE_TO_TV" />
+    </share-target>
+</shortcuts>

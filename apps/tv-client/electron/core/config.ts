@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_SERVER_URL, type TvSettings } from '@tvbox/shared';
+import { DEFAULT_SERVER_URL, DEFAULT_SPONSOR_SKIP, type TvSettings } from '@tvbox/shared';
 
 export interface TvConfig extends TvSettings {
   serverUrl: string;
@@ -25,6 +25,10 @@ function defaults(): TvConfig {
     autostart: true,
     language: 'ru-RU',
     indexer: null,
+    sponsorSkip: DEFAULT_SPONSOR_SKIP,
+    uiScale: 1,
+    displayMode: 'appliance',
+    displayId: undefined,
   };
 }
 
@@ -64,7 +68,7 @@ export class ConfigStore {
   }
 
   settings(): TvSettings {
-    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer } = this.value;
-    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null };
+    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer, sponsorSkip, uiScale, displayMode, displayId } = this.value;
+    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null, sponsorSkip, uiScale, displayMode, displayId };
   }
 }

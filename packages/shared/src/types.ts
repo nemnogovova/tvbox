@@ -1,4 +1,5 @@
 import type { AppsState, IndexerSettings, IndexerStatus, YoutubeState } from './features';
+import type { SkipSegment, SponsorSkipMode } from './sponsor';
 // ---------------------------------------------------------------------------
 // Users & roles
 // ---------------------------------------------------------------------------
@@ -62,12 +63,16 @@ export interface AccountSummary {
 // Player
 // ---------------------------------------------------------------------------
 
-export type PlayerSource = 'none' | 'youtube' | 'local' | 'torrent' | 'url' | 'webrtc' | 'music';
+export type PlayerSource = 'none' | 'youtube' | 'local' | 'torrent' | 'url' | 'webrtc' | 'music' | 'iptv' | 'twitch';
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 
 /** What the remote asks the TV to play. */
 export interface PlayRequest {
-  source: 'youtube' | 'local' | 'torrent' | 'url' | 'music';
+  source: 'youtube' | 'local' | 'torrent' | 'url' | 'music' | 'iptv' | 'twitch';
+  /** Twitch channel login (source: 'twitch'; or a twitch.tv link in `url`) */
+  channel?: string;
+  /** TV channel (source: 'iptv') */
+  channelId?: string;
   /** Track of a connected music service (source: 'music') */
   track?: MusicTrack;
   /** YouTube link / direct http(s) media URL */
@@ -87,6 +92,8 @@ export interface QueueItem {
   id: string;
   title: string;
   request: PlayRequest;
+  /** Who added it (guest jukebox: the name a guest typed) */
+  by?: string;
 }
 
 export interface PlayerState {
@@ -119,6 +126,8 @@ export interface PlayerState {
   hasPrevious?: boolean;
   /** Something follows: the queue, or the next episode of the series */
   hasNext?: boolean;
+  /** An ad the author cut into the video is playing right now: offer "Skip" (SKIP_SEGMENT) */
+  skip?: SkipSegment;
   updatedAt: number;
 }
 
@@ -373,6 +382,34 @@ export interface TvSettings {
   indexerStatus?: IndexerStatus;
   youtubeSignedIn?: boolean;
   version?: string;
+  /** Ads inside videos (SponsorBlock): never / offer a button / skip by themselves */
+  sponsorSkip?: SponsorSkipMode;
+  /** Size of the TVBox interface on the TV, 0.6…2 (1 — as designed for a 1080p TV) */
+  uiScale?: number;
+  /** Where TVBox lives: the whole PC becomes a TV box, or just a window on a second screen */
+  displayMode?: DisplayMode;
+  /** Second-screen mode: the display TVBox opens on (id from the TV's list) */
+  displayId?: number;
+  /** Read-only: screens connected to the TV PC */
+  displays?: DisplayInfo[];
+  /** Read-only: 'local' — no internet server, the TV serves the remote to its home network */
+  server?: { mode: 'cloud' | 'local'; url: string };
+}
+
+/**
+ * appliance — TVBox is the whole computer: full screen on the main display, starts with Windows,
+ *             steps aside only for programs started from the remote.
+ * screen    — the PC stays a PC: TVBox opens full screen on another display (the TV on HDMI),
+ *             the main monitor, mouse and keyboard stay free for work.
+ */
+export type DisplayMode = 'appliance' | 'screen';
+
+export interface DisplayInfo {
+  id: number;
+  label: string;
+  width: number;
+  height: number;
+  primary: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +504,44 @@ export interface SyncPayload {
   admin: AdminState | null;
   apps?: AppsState | null;
   youtube?: YoutubeState | null;
+  /** Guest jukebox of this home (null — off) */
+  party?: PartyState | null;
+}
+
+// ---------------------------------------------------------------------------
+// Guest jukebox ("party mode")
+// ---------------------------------------------------------------------------
+
+/**
+ * Guests scan a QR code on the TV and add songs / videos to the common queue from a small web
+ * page: no account, no app, no access to anything else (they can't skip, pause or see settings).
+ */
+export interface PartyState {
+  code: string;
+  /** Page guests open: <server>/party/<code> */
+  url: string;
+  since: number;
+  /** Songs / videos a single guest may have waiting in the queue */
+  perGuest: number;
+}
+
+/** What the guest page shows. */
+export interface PartyInfo {
+  homeName: string;
+  tvOnline: boolean;
+  nowPlaying: { title: string; subtitle?: string; poster?: string; source: PlayerSource; status: PlayerStatus } | null;
+  queue: { id: string; title: string; by?: string }[];
+  /** The home has a music server connected: guests can search it */
+  music: boolean;
+}
+
+export interface PartyAddPayload {
+  /** The guest's name (shown next to their songs) */
+  name: string;
+  /** YouTube link */
+  url?: string;
+  /** A track from the party music search */
+  track?: MusicTrack;
 }
 
 export type PowerAction = 'sleep' | 'shutdown' | 'reboot' | 'restart-app';
@@ -577,3 +652,119 @@ export interface ReleaseInfo {
 }
 
 export type ReleasesManifest = Partial<Record<ReleasePlatform, ReleaseInfo>>;
+
+// ---------------------------------------------------------------------------
+// System monitor (Ещё → Система, owner only)
+// ---------------------------------------------------------------------------
+
+export interface SystemDisk {
+  /** C:\ or /home */
+  mount: string;
+  label?: string;
+  total: number;
+  free: number;
+  /** Healthy / Warning / Unhealthy (Windows storage health), undefined — unknown */
+  health?: string;
+}
+
+export interface SystemProcess {
+  pid: number;
+  name: string;
+  /** % of the whole CPU (all cores) */
+  cpu: number;
+  /** bytes */
+  memory: number;
+  /** It is TVBox itself or a part of Windows: not offered for closing */
+  protected?: boolean;
+}
+
+export interface SystemWarning {
+  level: 'warning' | 'critical';
+  /** what it is about: cpu, ram, disk:<mount>, gpu, temp, … */
+  key: string;
+  text: string;
+  /** a fix the remote can offer */
+  action?: 'kill-top' | 'clear-music-cache' | 'restart-app';
+}
+
+export interface SystemStats {
+  at: number;
+  host: string;
+  os: string;
+  uptime: number;
+  cpu: { load: number; cores: number; model: string; temp?: number | null };
+  ram: { total: number; used: number };
+  gpu: { name?: string; load?: number | null; vramTotal?: number | null; vramUsed?: number | null; temp?: number | null } | null;
+  /** bytes per second since the last sample */
+  net: { down: number; up: number } | null;
+  disks: SystemDisk[];
+  processes: SystemProcess[];
+  warnings: SystemWarning[];
+}
+
+// ---------------------------------------------------------------------------
+// Twitch
+// ---------------------------------------------------------------------------
+
+/** A Twitch channel watched on the TV */
+export interface TwitchRecent {
+  channel: string;
+  title?: string;
+  at: number;
+}
+
+/** A channel / live stream from the server's Twitch API proxy (official Helix API) */
+export interface TwitchChannelInfo {
+  login: string;
+  name: string;
+  live: boolean;
+  title?: string;
+  game?: string;
+  viewers?: number;
+  /** live preview or avatar */
+  image?: string;
+  avatar?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Android on the TV PC
+// ---------------------------------------------------------------------------
+
+export type AndroidPhase = 'unsupported' | 'absent' | 'installing' | 'installed' | 'starting' | 'running' | 'error';
+
+/** What the TV PC can do (Android is heavy: memory, disk, hardware virtualization) */
+export interface AndroidHardware {
+  ramGb: number;
+  freeDiskGb: number;
+  cores: number;
+  /** ok — the emulator can use hardware acceleration; off — disabled in BIOS / Windows; unknown — not checked yet */
+  virtualization: 'ok' | 'off' | 'unknown';
+  /** Windows' hypervisor platform can be turned on from TVBox (asks for admin rights, then a restart) */
+  canEnableHypervisor?: boolean;
+  /** a restart of the PC is needed after turning the hypervisor platform on */
+  rebootNeeded?: boolean;
+  /** less memory than Android needs to run comfortably next to TVBox */
+  weak: boolean;
+  /** too little memory / disk to run at all */
+  blocked?: string;
+}
+
+export interface AndroidState {
+  phase: AndroidPhase;
+  hw?: AndroidHardware;
+  /** installing: what is being done, 0…1 */
+  step?: string;
+  progress?: number;
+  /** Android's picture is on the TV right now */
+  onScreen: boolean;
+  error?: string;
+  /** size on disk after installation, GB */
+  diskGb?: number;
+  /** Android version / image (e.g. "Google TV · Android 14") */
+  image?: string;
+}
+
+export interface AndroidApp {
+  pkg: string;
+  name: string;
+}

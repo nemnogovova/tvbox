@@ -28,10 +28,7 @@ export function CastPage() {
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="h-page">Трансляция</h1>
-        <p className="mt-1 text-sm text-fg-muted">Напрямую на телевизор по WebRTC — без загрузки на сервер.</p>
-      </div>
+      <p className="text-sm text-fg-muted">Напрямую на телевизор по WebRTC — без загрузки на сервер.</p>
 
       {session && (
         <div className="panel overflow-hidden">

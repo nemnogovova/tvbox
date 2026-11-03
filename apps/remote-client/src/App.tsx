@@ -3,18 +3,18 @@ import { useStore } from './store/store';
 import { AuthScreen, Backdrop } from './components/AuthScreen';
 import { LinkPage } from './components/LinkPage';
 import { JoinPage, NoHomeScreen } from './components/Homes';
-import { MORE_TABS, Shell, useIsDesktop, type Tab } from './components/Shell';
+import { Shell, useIsDesktop } from './components/Shell';
+import { useNav, type Tab } from './store/nav';
+import { useTvSettings } from './store/tvSettings';
+import { MorePage, MORE_TITLES } from './pages/MorePage';
+import { WatchPage } from './pages/WatchPage';
 import { RemotePanel } from './components/RemotePanel';
 import { GlobalInputs } from './components/GlobalInputs';
-import { Segmented, Spinner, Toasts } from './components/ui';
-import { LibraryPage } from './pages/LibraryPage';
-import { DownloadsPage } from './pages/DownloadsPage';
-import { CastPage } from './pages/CastPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { Spinner, Toasts } from './components/ui';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MusicPage } from './pages/MusicPage';
-import { CatalogPage } from './pages/CatalogPage';
 import { AppsPage } from './pages/AppsPage';
-import { getPref, setPref } from './lib/config';
+import { PartyPage } from './pages/PartyPage';
 import { useBack } from './lib/back';
 
 function usePath(): string {
@@ -32,10 +32,18 @@ export default function App() {
   const path = usePath();
   const linkMatch = /^\/link\/?([A-Za-z0-9-]*)/.exec(path);
   const joinMatch = /^\/join\/?([A-Za-z0-9-]*)/.exec(path);
+  const partyMatch = /^\/party\/([A-Za-z0-9-]+)/.exec(path);
   const user = useStore((s) => s.user);
 
   let body;
-  if (linkMatch) body = <LinkPage initialCode={linkMatch[1] || ''} />;
+  // guests of the jukebox: no account, nothing but the queue
+  if (partyMatch)
+    body = (
+      <ErrorBoundary>
+        <PartyPage code={partyMatch[1]} />
+      </ErrorBoundary>
+    );
+  else if (linkMatch) body = <LinkPage initialCode={linkMatch[1] || ''} />;
   else if (joinMatch) body = <JoinPage initialCode={joinMatch[1] || ''} />;
   else if (auth === 'unknown')
     body = (
@@ -61,66 +69,39 @@ export default function App() {
 
 function Main() {
   const desktop = useIsDesktop();
-  const [tab, setTabState] = useState<Tab>(() => getPref<Tab>('tab', 'remote'));
-  const [lastMore, setLastMore] = useState<Tab>(() => getPref<Tab>('tabMore', 'settings'));
-  const setTab = (t: Tab) => {
-    setTabState(t);
-    setPref('tab', t);
-    if (MORE_TABS.includes(t)) {
-      setLastMore(t);
-      setPref('tabMore', t);
-    }
-    document.querySelector('main')?.scrollTo({ top: 0 });
-  };
-  const effective: Tab = desktop && tab === 'remote' ? 'catalog' : tab;
+  const tab = useNav((s) => s.tab);
+  const go = useNav((s) => s.go);
+  const more = useNav((s) => s.more);
+  const resetTv = useTvSettings((s) => s.reset);
+  // another home is another TV: its settings are loaded fresh
+  useEffect(() => resetTv, [resetTv]);
+  const effective: Tab = desktop && tab === 'remote' ? 'watch' : tab;
   // back from any tab leads to the remote first (phones), then out of the app
-  useBack(!desktop && effective !== 'remote', () => setTab('remote'), 0);
-  const moreSwitch = !desktop && MORE_TABS.includes(effective) && (
-    <div className="mb-4">
-      <Segmented<Tab>
-        value={effective}
-        onChange={setTab}
-        options={[
-          { value: 'downloads', label: 'Загрузки' },
-          { value: 'cast', label: 'Трансляция' },
-          { value: 'settings', label: 'Настройки' },
-        ]}
-      />
-    </div>
-  );
+  useBack(!desktop && effective !== 'remote', () => go('remote'), 0);
 
   return (
     <>
       <Shell
         tab={effective}
-        onTab={setTab}
-        lastMore={lastMore}
-        remote={<RemotePanel compact={!desktop} />}
+        onTab={(t) => go(t)}
+        title={effective === 'more' && more ? MORE_TITLES[more] : undefined}
+        remote={
+          <ErrorBoundary>
+            <RemotePanel compact={!desktop} />
+          </ErrorBoundary>
+        }
         content={
-          effective === 'catalog' ? (
-            <CatalogPage onWatch={() => !desktop && setTab('remote')} onOpenSettings={() => setTab('settings')} />
+          <ErrorBoundary resetKey={`${effective}:${more}`}>
+          {effective === 'watch' ? (
+            <WatchPage onWatch={() => !desktop && go('remote')} />
           ) : effective === 'apps' ? (
             <AppsPage />
-          ) : effective === 'library' ? (
-            <LibraryPage />
-          ) : effective === 'downloads' ? (
-            <>
-              {moreSwitch}
-              <DownloadsPage />
-            </>
-          ) : effective === 'cast' ? (
-            <>
-              {moreSwitch}
-              <CastPage />
-            </>
           ) : effective === 'music' ? (
             <MusicPage />
-          ) : effective === 'settings' ? (
-            <>
-              {moreSwitch}
-              <SettingsPage onOpenMusic={() => setTab('music')} />
-            </>
-          ) : null
+          ) : effective === 'more' ? (
+            <MorePage />
+          ) : null}
+          </ErrorBoundary>
         }
       />
       <GlobalInputs />

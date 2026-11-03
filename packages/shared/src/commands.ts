@@ -15,7 +15,7 @@ export type ControlCommand =
   | { type: 'SUBTITLES'; id: string | null }
   | { type: 'AUDIO_TRACK'; index: number }
   | { type: 'PLAY_SOURCE'; request: PlayRequest }
-  | { type: 'QUEUE_ADD'; request: PlayRequest }
+  | { type: 'QUEUE_ADD'; request: PlayRequest; by?: string }
   | { type: 'QUEUE_REMOVE'; id: string }
   | { type: 'QUEUE_CLEAR' }
   /** Replace the queue: play requests[startIndex], the rest is queued */
@@ -26,6 +26,8 @@ export type ControlCommand =
   | { type: 'REPEAT'; mode: RepeatMode }
   | { type: 'PREVIOUS' }
   | { type: 'NEXT' }
+  /** Jump over the ad the author cut into the video (SponsorBlock), see PlayerState.skip */
+  | { type: 'SKIP_SEGMENT' }
   /** D-pad: goes to YouTube TV, the program in front or the TVBox screen */
   | { type: 'NAV'; key: NavKey }
   /** Type text into whatever has focus on the TV (YouTube search, a program) */

@@ -76,6 +76,8 @@ public class RemoteService extends Service {
     private int volume = 50;
     private boolean muted = false;
     private boolean tvOnline = false;
+    /** An ad the author cut into the video is playing (SponsorBlock): "" when none */
+    private volatile String skipLabel = "";
     private long lastVolumeCmd = 0;
     /** Latest volume asked with the keys, not sent yet (-1: nothing pending). Steps are merged into one request. */
     private volatile int pendingVolume = -1;
@@ -197,7 +199,8 @@ public class RemoteService extends Service {
             if (!running) return;
             fetchState();
             boolean playing = "playing".equals(status) || "loading".equals(status);
-            worker.postDelayed(this, playing ? 2500 : 8000);
+            // while an ad break plays, the "Skip" button must not lag behind the video
+            worker.postDelayed(this, !skipLabel.isEmpty() ? 1500 : playing ? 2500 : 8000);
         }
     };
 
@@ -216,6 +219,13 @@ public class RemoteService extends Service {
                 subtitle = !artist.isEmpty() ? artist : d.optString("subtitle", "");
                 position = d.optDouble("position", 0);
                 duration = d.optDouble("duration", 0);
+                JSONObject skip = d.optJSONObject("skip");
+                if (skip != null) {
+                    long len = Math.max(0, Math.round(skip.optDouble("end", 0) - skip.optDouble("start", 0)));
+                    skipLabel = "Реклама в ролике · " + (len / 60) + ":" + String.format(java.util.Locale.US, "%02d", len % 60);
+                } else {
+                    skipLabel = "";
+                }
                 if (System.currentTimeMillis() - lastVolumeCmd > 2500) {
                     volume = (int) Math.round(d.optDouble("volume", 0.5) * 100);
                     muted = d.optBoolean("muted", false);
@@ -385,7 +395,15 @@ public class RemoteService extends Service {
                 .setCategory(NotificationCompat.CATEGORY_TRANSPORT);
         if (poster != null) b.setLargeIcon(poster);
 
-        b.addAction(android.R.drawable.ic_media_previous, "Назад", cmdIntent(1, "{\"type\":\"PREVIOUS\"}"));
+        boolean skippable = tvOnline && !skipLabel.isEmpty();
+        if (skippable) {
+            // the ad break inside the video: the first, biggest button on the lock screen
+            b.setContentTitle("⏭ Пропустить рекламу");
+            b.setContentText(skipLabel + " — " + title);
+            b.addAction(android.R.drawable.ic_media_ff, "Пропустить рекламу", cmdIntent(4, "{\"type\":\"SKIP_SEGMENT\"}"));
+        } else {
+            b.addAction(android.R.drawable.ic_media_previous, "Назад", cmdIntent(1, "{\"type\":\"PREVIOUS\"}"));
+        }
         b.addAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, playing ? "Пауза" : "Играть", cmdIntent(2, "{\"type\":\"PLAY_PAUSE\"}"));
         b.addAction(android.R.drawable.ic_media_next, "Далее", cmdIntent(3, "{\"type\":\"NEXT\"}"));
         b.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Отключить", stopService);

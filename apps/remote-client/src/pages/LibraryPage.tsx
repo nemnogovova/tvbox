@@ -30,10 +30,11 @@ import {
 } from '@tvbox/shared';
 import { act, control, isOwner, request, toast, useStore, errorText } from '../store/store';
 import { Empty, Segmented, Sheet, Spinner, cx } from '../components/ui';
+import { useNav } from '../store/nav';
 
 type Filter = 'all' | 'movies' | 'shows' | 'other' | 'files';
 
-interface Show {
+export interface Show {
   key: string;
   title: string;
   poster?: string;
@@ -47,10 +48,10 @@ interface Show {
 
 type Card = { type: 'item'; item: MediaItem } | { type: 'show'; show: Show };
 
-const progressOf = (m: MediaItem) => (m.position && m.duration ? Math.min(1, m.position / m.duration) : 0);
-const isInProgress = (m: MediaItem) => !!m.position && !!m.duration && m.position > 30 && m.position < m.duration * 0.92;
+export const progressOf = (m: MediaItem) => (m.position && m.duration ? Math.min(1, m.position / m.duration) : 0);
+export const isInProgress = (m: MediaItem) => !!m.position && !!m.duration && m.position > 30 && m.position < m.duration * 0.92;
 
-function buildShows(items: MediaItem[]): Show[] {
+export function buildShows(items: MediaItem[]): Show[] {
   const map = new Map<string, Show>();
   for (const m of items) {
     if (m.kind !== 'episode') continue;
@@ -81,6 +82,14 @@ export function LibraryPage() {
   const [query, setQuery] = useState('');
   const [openItem, setOpenItem] = useState<MediaItem | null>(null);
   const [openShow, setOpenShow] = useState<string | null>(null);
+  // a show picked in the common search opens right here
+  const pendingShow = useNav((s) => s.pendingShow);
+  const consume = useNav((s) => s.consume);
+  useEffect(() => {
+    if (!pendingShow) return;
+    setOpenShow(pendingShow);
+    consume();
+  }, [pendingShow, consume]);
 
   useEffect(() => {
     if (tvOnline) void request(Events.CATALOG_GET);
@@ -130,7 +139,7 @@ export function LibraryPage() {
         <FileBrowser />
       ) : (
         <>
-          <div className="relative">
+          <div className="library-search relative">
             <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-fg-dim" />
             <input className="field pl-11" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по медиатеке" />
           </div>

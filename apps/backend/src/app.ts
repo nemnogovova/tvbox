@@ -2,12 +2,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import express, { type Express, type Request, type Response } from 'express';
+import { PARTY_ADD_WINDOW_MS, PARTY_QUEUE_MAX, Throttle, cleanGuestName, guestQueued, partyInfo, partyRequest } from './party';
 import { Events, PROTOCOL_VERSION, type ControlCommand, type ReleaseInfo, type ReleasePlatform, type ReleasesManifest, type User, type InviteInfo } from '@tvbox/shared';
 import type { BackendConfig } from './config';
 import type { AuthService } from './auth';
 import type { Hub } from './hub';
 import type { JsonStore } from './store';
 import { turnCredentials } from './tokens';
+import { TwitchApi } from './twitch';
 
 export interface IceServer {
   urls: string | string[];
@@ -51,7 +53,7 @@ function limiter(max: number, windowMs: number) {
 
 const PLATFORMS: ReleasePlatform[] = ['windows', 'android'];
 
-export function createApp(config: BackendConfig, auth: AuthService, store: JsonStore, getHub: () => Hub | null): Express {
+export function createApp(config: BackendConfig, auth: AuthService, store: JsonStore, getHub: () => Hub | null, opts: { fetch?: typeof fetch } = {}): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -191,10 +193,124 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
     res.json(await hub.relayToTv(user, Events.CONTROL, cmd));
   });
 
+  // ------------------------------------------------------------------ guest jukebox (no account)
+  /** a guest picks a few songs in a row from the search, then waits: 3 at once, then a pause */
+  const partyAdd = limiter(3, PARTY_ADD_WINDOW_MS);
+  const partySearch = new Throttle(600);
+  /** the whole party: a burst of guests can't flood the TV */
+  const partyBurst = limiter(30, 60 * 1000);
+  const partyLookup = limiter(120, 60 * 1000);
+  const guestKey = (req: Request) => String(req.body?.guest || req.query.guest || '').replace(/[^\w-]/g, '').slice(0, 40) || String(req.ip);
+
+  const findParty = (req: Request, res: Response) => {
+    if (!partyLookup(`p:${req.ip}`)) {
+      res.status(429).json({ ok: false, error: 'too_many_attempts' });
+      return null;
+    }
+    const p = getHub()?.party(String(req.params.code || ''));
+    if (!p) res.status(404).json({ ok: false, error: 'party_closed' });
+    return p || null;
+  };
+
+  app.get('/api/party/:code', (req, res) => {
+    const p = findParty(req, res);
+    if (!p) return;
+    res.json({ ok: true, data: partyInfo(p.homeName, p.tvOnline, p.player, p.music) });
+  });
+
+  app.get('/api/party/:code/search', async (req, res) => {
+    const p = findParty(req, res);
+    if (!p) return;
+    const q = String(req.query.q || '').trim().slice(0, 100);
+    if (q.length < 2) return res.json({ ok: true, data: [] });
+    if (partySearch.hit(`${p.party.code}:${guestKey(req)}`)) return res.status(429).json({ ok: false, error: 'too_fast' });
+    const r = await getHub()!.relayToHome(p.homeId, Events.MUSIC_SEARCH, { query: q }, 'Гость', 12000);
+    if (!r.ok) return res.json({ ok: false, error: r.error || 'search_failed' });
+    const tracks = ((r.data as { tracks?: unknown[] } | undefined)?.tracks || []).slice(0, 30);
+    res.json({ ok: true, data: tracks });
+  });
+
+  app.post('/api/party/:code/add', json, async (req, res) => {
+    const p = findParty(req, res);
+    if (!p) return;
+    if (!p.tvOnline) return res.status(409).json({ ok: false, error: 'tv_offline' });
+    const parsed = partyRequest(req.body);
+    if (!parsed.ok) return res.status(400).json(parsed);
+    const by = cleanGuestName(req.body?.name);
+    if (p.player.queue.length >= PARTY_QUEUE_MAX) return res.status(409).json({ ok: false, error: 'queue_full' });
+    if (guestQueued(p.player, by) >= p.party.perGuest) return res.status(409).json({ ok: false, error: 'guest_limit' });
+    if (!partyAdd(`${p.party.code}:${guestKey(req)}`)) return res.status(429).json({ ok: false, error: 'too_fast' });
+    if (!partyBurst(`party:${p.party.code}`)) return res.status(429).json({ ok: false, error: 'too_fast' });
+    const r = await getHub()!.relayToHome(p.homeId, Events.CONTROL, { type: 'QUEUE_ADD', request: parsed.request, by } satisfies ControlCommand, by);
+    res.status(r.ok ? 200 : 502).json(r.ok ? { ok: true } : { ok: false, error: r.error || 'tv_error' });
+  });
+
   app.get('/api/ice', (req, res) => {
     const out = auth.verifySession(bearer(req));
     if (!out.ok) return res.status(401).json(out);
     return res.json({ ok: true, iceServers: iceServersFor(config, out.user.id) });
+  });
+
+  // ------------------------------------------------------------------ Twitch (official Helix API)
+  const twitch = new TwitchApi(
+    () =>
+      config.twitchClientId && config.twitchClientSecret
+        ? { clientId: config.twitchClientId, clientSecret: config.twitchClientSecret }
+        : store.twitchKeys,
+    opts.fetch ?? fetch,
+  );
+  const signedIn = (req: Request, res: Response) => {
+    const out = auth.verifySession(bearer(req));
+    if (!out.ok || out.isTv) {
+      res.status(401).json({ ok: false, error: out.ok ? 'forbidden' : out.error });
+      return null;
+    }
+    return out.user;
+  };
+  const twitchCall = async (res: Response, fn: () => Promise<unknown>) => {
+    try {
+      res.json({ ok: true, data: await fn() });
+    } catch (e) {
+      const msg = (e as Error).message || 'twitch_failed';
+      res.status(msg === 'twitch_not_configured' ? 404 : 502).json({ ok: false, error: msg });
+    }
+  };
+  app.get('/api/twitch/status', (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    const acc = store.getAccount(user.id);
+    res.json({ ok: true, data: { configured: twitch.configured, fromEnv: !!(config.twitchClientId && config.twitchClientSecret), canSetKeys: !!acc && store.isAdmin(acc) } });
+  });
+  app.get('/api/twitch/search', (req, res) => {
+    if (!signedIn(req, res)) return;
+    void twitchCall(res, () => twitch.search(String(req.query.q || '')));
+  });
+  app.get('/api/twitch/top', (req, res) => {
+    if (!signedIn(req, res)) return;
+    void twitchCall(res, () => twitch.top(String(req.query.lang || '') || undefined));
+  });
+  app.get('/api/twitch/live', (req, res) => {
+    if (!signedIn(req, res)) return;
+    void twitchCall(res, () => twitch.live(String(req.query.logins || '').split(',')));
+  });
+  // the server admin connects the server's own Twitch application from the remote
+  app.post('/api/twitch/keys', json, async (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    const acc = store.getAccount(user.id);
+    if (!acc || !store.isAdmin(acc)) return res.status(403).json({ ok: false, error: 'forbidden' });
+    const clientId = String(req.body?.clientId || '').trim();
+    const clientSecret = String(req.body?.clientSecret || '').trim();
+    if (!clientId && !clientSecret) {
+      store.setTwitchKeys(null);
+      twitch.forget();
+      return res.json({ ok: true });
+    }
+    if (!/^[a-z0-9]{20,40}$/i.test(clientId) || !/^[a-z0-9]{20,40}$/i.test(clientSecret)) return res.status(400).json({ ok: false, error: 'twitch_bad_keys' });
+    if (!(await twitch.verify({ clientId, clientSecret }))) return res.status(400).json({ ok: false, error: 'twitch_bad_keys' });
+    store.setTwitchKeys({ clientId, clientSecret });
+    twitch.forget();
+    return res.json({ ok: true });
   });
 
   // ------------------------------------------------------------------ releases (app downloads + updates)

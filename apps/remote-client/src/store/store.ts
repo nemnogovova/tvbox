@@ -21,6 +21,8 @@ import {
   type TorrentInfo,
   type User,
   type YoutubeState,
+  type PartyState,
+  type AndroidState,
 } from '@tvbox/shared';
 import { getPref, getServerUrl, getToken, setServerUrl, setToken } from '../lib/config';
 import { startBackgroundControl, stopBackgroundControl } from '../lib/native';
@@ -67,6 +69,10 @@ export interface StoreState {
   apps: AppsState | null;
   /** YouTube TV on the TV */
   youtube: YoutubeState | null;
+  /** Android on the TV PC (null: unknown / TV older than 3.3.2) */
+  android: AndroidState | null;
+  /** Guest jukebox of the home (null — off) */
+  party: PartyState | null;
   /** Protocol version of the server (null = unknown yet). Older than ours → features are missing. */
   serverProtocol: number | null;
 }
@@ -91,6 +97,8 @@ const initial: StoreState = {
   musicSources: null,
   apps: null,
   youtube: null,
+  android: null,
+  party: null,
   serverProtocol: null,
 };
 
@@ -150,6 +158,10 @@ const ERROR_TEXT: Record<string, string> = {
   unsupported_type: 'Такой формат файла не поддерживается',
   too_large: 'Файл слишком большой',
   bad_youtube_link: 'Не похоже на ссылку YouTube',
+  bad_twitch_link: 'Не похоже на канал Twitch',
+  twitch_not_configured: 'Twitch на сервере не подключён',
+  twitch_bad_keys: 'Twitch не принял эти ключи — проверьте Client ID и Client Secret',
+  twitch_unavailable: 'Twitch сейчас не отвечает',
   youtube_playlist_unavailable: 'Плейлист не найден: он закрытый или удалён',
   server_outdated: 'Сервер TVBox устарел — на ПК запустите deploy.ps1',
   tv_outdated: 'На телевизоре старая версия TVBox — обновите её в настройках',
@@ -162,6 +174,23 @@ const ERROR_TEXT: Record<string, string> = {
   window_fixed_size: 'У этого окна фиксированный размер — растянуть нельзя',
   nothing_to_type_into: 'Некуда вводить: откройте YouTube или программу',
   torrent_not_ready: 'Торрент ещё готовится',
+  nothing_to_skip: 'Реклама в ролике уже закончилась',
+  party_closed: 'Джукбокс выключен — попросите хозяина включить его снова',
+  youtube_only: 'Подходят только ссылки на YouTube',
+  playlist_not_allowed: 'Целый плейлист нельзя — добавьте одно видео',
+  queue_full: 'Очередь заполнена — подождите, пока что-нибудь доиграет',
+  guest_limit: 'У вас уже 5 песен в очереди — подождите, пока они сыграют',
+  too_fast: 'Не так быстро — подождите пару секунд',
+  bad_track: 'Эту песню добавить не получилось',
+  search_failed: 'Поиск не удался',
+  protected_process: 'Это часть Windows или сам TVBox — закрывать нельзя',
+  process_gone: 'Программа уже закрылась',
+  process_denied: 'Windows не дала закрыть программу — нужны права администратора',
+  kill_failed: 'Не удалось закрыть программу',
+  bad_url: 'Нужна ссылка, которая начинается с http:// или https://',
+  not_a_playlist: 'По этой ссылке не M3U-плейлист',
+  playlist_unreachable: 'Плейлист не открылся — проверьте ссылку',
+  channel_not_found: 'Канал больше недоступен — обновите список',
 };
 export const errorText = (code?: string) => (code && ERROR_TEXT[code]) || code || 'Ошибка';
 
@@ -305,12 +334,15 @@ export function connect(): void {
       admin: p.admin,
       apps: p.apps ?? null,
       youtube: p.youtube ?? null,
+      party: p.party ?? null,
     });
     // another home: its TV has its own music servers
     if (prev && p.user && p.user.homeId !== prev.homeId) loadMusicSources();
   });
   s.on(Events.APPS_STATE, (a: AppsState) => set({ apps: a }));
   s.on(Events.YOUTUBE_STATE, (y: YoutubeState) => set({ youtube: y }));
+  s.on(Events.ANDROID_STATE, (a: AndroidState) => set({ android: a }));
+  s.on(Events.PARTY, (p: PartyState | null) => set({ party: p || null }));
   s.on(Events.PRESENCE, (p: PresenceInfo) => set({ presence: p }));
   s.on(Events.PLAYER_STATE, (p: PlayerState) => {
     const o = get().optimistic;

@@ -106,6 +106,32 @@ export const Events = {
   HOME_DELETE: 'home:delete', // owner -> server: delete the home (the TV is unpaired)
   MEMBER_REMOVE: 'member:remove', // owner -> server ({id})
 
+  // ---- TV channels (IPTV) ----
+  IPTV_BROWSE: 'iptv:browse', // remote -> tv (ack: IptvBrowseResult)
+  IPTV_PLAYLIST_ADD: 'iptv:playlist:add', // owner -> tv ({url, name?}) (ack: IptvPlaylist)
+  IPTV_PLAYLIST_REMOVE: 'iptv:playlist:remove', // owner -> tv ({id})
+
+  // ---- system monitor (owner) ----
+  SYSTEM_STATS: 'system:stats', // owner -> tv (ack: SystemStats); polled while the page is open
+  SYSTEM_KILL: 'system:kill', // owner -> tv ({pid}) closes a process on the TV PC
+  TV_SERVER_SET: 'tv:server:set',
+  TWITCH_RECENT: 'twitch:recent',
+
+  // ---- Android (Google TV with Google Play in the official emulator, run by the TV) ----
+  ANDROID_STATE: 'android:state', // tv -> remotes (AndroidState)
+  ANDROID_GET: 'android:get', // remote -> tv (ack: AndroidState)
+  ANDROID_INSTALL: 'android:install', // owner -> tv ({force?}) downloads and sets up Android
+  ANDROID_UNINSTALL: 'android:uninstall', // owner -> tv: removes Android and its apps from the PC
+  ANDROID_HYPERVISOR: 'android:hypervisor', // owner -> tv: turns on Windows' hypervisor platform (UAC prompt, reboot)
+  ANDROID_OPEN: 'android:open', // remote -> tv ({pkg?, search?}) starts Android if needed and shows it
+  ANDROID_STOP: 'android:stop', // remote -> tv: shuts Android down
+  ANDROID_KEY: 'android:key', // remote -> tv ({key: 'home' | 'back' | 'menu' | 'settings' | …})
+  ANDROID_APPS: 'android:apps', // remote -> tv (ack: AndroidApp[]) // remote -> tv (ack: TwitchRecent[]) channels watched on this TV, newest first // owner -> tv ({url: 'local' | 'cloud' | https://…}); the TV re-pairs there
+
+  // ---- guest jukebox ----
+  PARTY_SET: 'party:set', // owner -> server ({on}) (ack: PartyState | null)
+  PARTY: 'party', // server -> TV and remotes of the home (PartyState | null)
+
   // ---- WebRTC signaling ----
   WEBRTC_OFFER: 'webrtc:offer',
   WEBRTC_ANSWER: 'webrtc:answer',
@@ -164,6 +190,21 @@ export const TV_REQUEST_EVENTS = [
   Events.TORRENT_SEARCH,
   Events.INDEXER_TEST,
   Events.YOUTUBE_OPEN,
+  Events.SYSTEM_STATS,
+  Events.SYSTEM_KILL,
+  Events.TV_SERVER_SET,
+  Events.TWITCH_RECENT,
+  Events.ANDROID_GET,
+  Events.ANDROID_INSTALL,
+  Events.ANDROID_UNINSTALL,
+  Events.ANDROID_HYPERVISOR,
+  Events.ANDROID_OPEN,
+  Events.ANDROID_STOP,
+  Events.ANDROID_KEY,
+  Events.ANDROID_APPS,
+  Events.IPTV_BROWSE,
+  Events.IPTV_PLAYLIST_ADD,
+  Events.IPTV_PLAYLIST_REMOVE,
 ] as const;
 
 /** High-frequency remote -> TV events relayed without acknowledgement. */
@@ -179,6 +220,7 @@ export const TV_BROADCAST_EVENTS = [
   Events.MUSIC_SOURCES_CHANGED,
   Events.APPS_STATE,
   Events.YOUTUBE_STATE,
+  Events.ANDROID_STATE,
 ] as const;
 
 export const WEBRTC_EVENTS = [

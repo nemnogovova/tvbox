@@ -1,6 +1,6 @@
 {
   "name": "@tvbox/tv-client",
-  "version": "3.2.1",
+  "version": "3.3.2",
   "private": true,
   "description": "TVBox — TV client",
   "author": "nemnogovova",
@@ -27,6 +27,12 @@
       "dist/**/*",
       "dist-electron/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../remote-client/dist",
+        "to": "remote"
+      }
     ],
     "asar": true,
     "asarUnpack": [
@@ -71,6 +77,7 @@
     "electron": "31.7.7",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0",
+    "hls.js": "^1.5.20",
     "lucide-react": "^0.451.0",
     "postcss": "^8.4.47",
     "qrcode": "^1.5.4",
