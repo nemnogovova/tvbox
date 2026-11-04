@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -323,6 +324,31 @@ describe('socket hub', () => {
     expect(admin.data.dictatorMode).toBe(true);
     expect(await emitAck(guest, Events.CONTROL, { type: 'PAUSE' })).toEqual({ ok: false, error: 'dictator_mode' });
     expect(await emitAck(owner, Events.CONTROL, { type: 'PAUSE' })).toEqual({ ok: true });
+  });
+
+  it('local-first: the TV offers its Wi-Fi address, the server hands members signed tickets', async () => {
+    const tv = await pairedTv();
+    const { s: guest } = await remote('g-guest');
+    expect(await emitAck(guest, Events.DIRECT_TICKET)).toEqual({ ok: false, error: 'no_direct' });
+    const key = 'a1'.repeat(32);
+    // public addresses / odd urls are dropped: only the flat's own network
+    tv.emit(Events.DIRECT_OFFER, { urls: ['http://192.168.1.20:8767', 'http://8.8.8.8:80', 'javascript:alert(1)'], key });
+    await new Promise((r) => setTimeout(r, 50));
+    const r = await emitAck<{ ok: boolean; data: { urls: string[]; ticket: string; exp: number } }>(guest, Events.DIRECT_TICKET);
+    expect(r.ok).toBe(true);
+    expect(r.data.urls).toEqual(['http://192.168.1.20:8767']);
+    expect(r.data.exp).toBeGreaterThan(Date.now() + 3600_000);
+    const [body, sig] = r.data.ticket.split('.');
+    expect(JSON.parse(Buffer.from(body, 'base64url').toString())).toMatchObject({ r: 'guest', d: false });
+    expect(crypto.createHmac('sha256', key).update(body).digest('base64url')).toBe(sig);
+    // a remote can't pretend to be the TV
+    guest.emit(Events.DIRECT_OFFER, { urls: ['http://192.168.1.66:1'], key: 'b2'.repeat(32) });
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await emitAck<{ data: { urls: string[] } }>(guest, Events.DIRECT_TICKET)).data.urls).toEqual(['http://192.168.1.20:8767']);
+    // turned off on the TV
+    tv.emit(Events.DIRECT_OFFER, { urls: [] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await emitAck(guest, Events.DIRECT_TICKET)).toEqual({ ok: false, error: 'no_direct' });
   });
 
   it('caches TV broadcasts and sends them in SYNC', async () => {
@@ -892,6 +918,10 @@ describe('twitch (official Helix API through the server)', () => {
           { broadcaster_login: 'sleepy', display_name: 'Sleepy', is_live: false, title: '', game_name: '', thumbnail_url: 'a.png' },
           { broadcaster_login: 'lofigirl', display_name: 'Lofi Girl', is_live: true, title: 'beats', game_name: 'Music', thumbnail_url: 'b.png' },
         ] }));
+      if (String(url).includes('/search/categories'))
+        return new Response(JSON.stringify({ data: [{ id: '509658', name: 'Just Chatting', box_art_url: 'https://x/ttv-boxart/509658-52x72.jpg' }] }));
+      if (String(url).includes('/streams?first=40&game_id=509658'))
+        return new Response(JSON.stringify({ data: [{ user_login: 'chatter', user_name: 'Chatter', title: 'hi', game_name: 'Just Chatting', viewer_count: 5, thumbnail_url: 'https://x/{width}x{height}.jpg' }] }));
       if (String(url).includes('/streams'))
         return new Response(JSON.stringify({ data: [{ user_login: 'lofigirl', user_name: 'Lofi Girl', title: 'beats to relax', game_name: 'Music', viewer_count: 12000, thumbnail_url: 'https://x/{width}x{height}.jpg' }] }));
       if (String(url).includes('/users'))
@@ -915,8 +945,14 @@ describe('twitch (official Helix API through the server)', () => {
     expect((await get('/api/twitch/status', user)).body.data).toMatchObject({ configured: true, canSetKeys: false });
 
     const found = (await get('/api/twitch/search?q=lofi', user)).body.data;
-    expect(found.map((c: { login: string }) => c.login)).toEqual(['lofigirl', 'sleepy']);
-    expect(found[0]).toMatchObject({ live: true, viewers: 12000, image: 'https://x/640x360.jpg' });
+    // what is live now, with real viewers and previews; offline channels separately; categories
+    expect(found.live.map((c: { login: string }) => c.login)).toEqual(['lofigirl']);
+    expect(found.live[0]).toMatchObject({ live: true, viewers: 12000, image: 'https://x/640x360.jpg' });
+    expect(found.offline.map((c: { login: string }) => c.login)).toEqual(['sleepy']);
+    expect(found.categories).toEqual([{ id: '509658', name: 'Just Chatting', image: 'https://x/ttv-boxart/509658-285x380.jpg' }]);
+    const cat = (await get('/api/twitch/category?id=509658&lang=ru', user)).body.data;
+    expect(cat.map((c: { login: string }) => c.login)).toEqual(['chatter']);
+    expect((await get('/api/twitch/category?id=..%2Fx', user)).body.data).toEqual([]);
     expect((await get('/api/twitch/top?lang=ru', user)).body.data[0]).toMatchObject({ login: 'lofigirl', live: true });
     const live = (await get('/api/twitch/live?logins=lofigirl,sleepy,bad%20name', user)).body.data;
     expect(live).toEqual([
@@ -931,6 +967,102 @@ describe('twitch (official Helix API through the server)', () => {
     await s2.close();
     const s3 = createServer({ ...env(), GOOGLE_CLIENT_ID: '', OWNER_EMAIL: '', DATA_DIR: d }, { fetch: fake });
     expect((await request(s3.httpServer).get('/api/twitch/status').set('Authorization', `Bearer ${user}`)).body.data.configured).toBe(true);
+    await s3.close();
+    fs.rmSync(d, { recursive: true, force: true });
+  });
+});
+
+describe('youtube (official Data API, each person connects their own account)', () => {
+  it('connects through Google, shows subscriptions, playlists, comments, rates videos', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tvbox-yt-'));
+    const calls: string[] = [];
+    let refreshOk = true;
+    const vid = (id: string, ch = 'UCaaaaaaaaaaaaaaaaaaaaaa', at = '2026-11-01T10:00:00Z') => ({
+      id,
+      snippet: { title: `Video ${id}`, channelId: ch, channelTitle: 'Chan', publishedAt: at, thumbnails: { high: { url: `https://i/${id}.jpg` } }, description: 'desc' },
+      contentDetails: { duration: 'PT1H2M3S' },
+      statistics: { viewCount: '1000', likeCount: '50', commentCount: '7' },
+    });
+    const fake = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      calls.push(`${init?.method || 'GET'} ${u}`);
+      if (u === 'https://oauth2.googleapis.com/token') {
+        const b = String(init?.body || '');
+        if (b.includes('grant_type=authorization_code')) return b.includes('code=good') ? new Response(JSON.stringify({ access_token: 'acc1', refresh_token: 'ref1', expires_in: 3600 })) : new Response('{"error":"invalid_grant"}', { status: 400 });
+        return refreshOk ? new Response(JSON.stringify({ access_token: 'acc2', expires_in: 3600 })) : new Response('{"error":"invalid_grant"}', { status: 400 });
+      }
+      if (u.startsWith('https://oauth2.googleapis.com/revoke')) return new Response('{}');
+      const h = new Headers(init?.headers);
+      if (!/^Bearer acc[12]$/.test(h.get('Authorization') || '')) return new Response('{"error":{"errors":[{"reason":"authError"}]}}', { status: 401 });
+      if (u.includes('/channels?part=snippet&mine=true')) return new Response(JSON.stringify({ items: [{ id: 'UCmeeeeeeeeeeeeeeeeeeeee', snippet: { title: 'Вова', thumbnails: { default: { url: 'me.jpg' } } } }] }));
+      if (u.includes('/subscriptions?')) return new Response(JSON.stringify({ items: [{ snippet: { title: 'Chan', resourceId: { channelId: 'UCaaaaaaaaaaaaaaaaaaaaaa' }, thumbnails: { default: { url: 'a.jpg' } } } }] }));
+      if (u.includes('/channels?part=contentDetails&id=')) return new Response(JSON.stringify({ items: [{ contentDetails: { relatedPlaylists: { uploads: 'UUaaaaaaaaaaaaaaaaaaaaaa' } } }] }));
+      if (u.includes('/playlistItems?part=contentDetails&maxResults=5&playlistId=UUaaaa'))
+        return new Response(JSON.stringify({ items: [{ contentDetails: { videoId: 'aaaaaaaaaa1', videoPublishedAt: '2026-11-01T10:00:00Z' } }, { contentDetails: { videoId: 'aaaaaaaaaa2', videoPublishedAt: '2026-11-02T10:00:00Z' } }] }));
+      if (u.includes('/videos?part=snippet,contentDetails,statistics&id=')) {
+        const ids = new URL(u).searchParams.get('id')!.split(',');
+        return new Response(JSON.stringify({ items: ids.map((i) => vid(i)) }));
+      }
+      if (u.includes('/videos/getRating')) return new Response(JSON.stringify({ items: [{ videoId: 'aaaaaaaaaa1', rating: 'like' }] }));
+      if (u.includes('/videos/rate')) return new Response(null, { status: 204 });
+      if (u.includes('myRating=like')) return new Response(JSON.stringify({ items: [vid('aaaaaaaaaa1')] }));
+      if (u.includes('/playlists?')) return new Response(JSON.stringify({ items: [{ id: 'PLxxxxxxxxxxxx', snippet: { title: 'Музыка' }, contentDetails: { itemCount: 12 } }] }));
+      if (u.includes('/commentThreads')) return new Response(JSON.stringify({ items: [{ id: 'c1', snippet: { totalReplyCount: 2, topLevelComment: { snippet: { authorDisplayName: 'Аня', textOriginal: 'Класс', likeCount: 3, publishedAt: '2026-11-01T11:00:00Z' } } } }], nextPageToken: 'p2' }));
+      if (u.includes('/search?')) return new Response('{"error":{"errors":[{"reason":"quotaExceeded"}]}}', { status: 403 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    const s2 = createServer({ ...env(), GOOGLE_CLIENT_ID: '', OWNER_EMAIL: '', DATA_DIR: d, PUBLIC_URL: 'https://tv.example.com' }, { fetch: fake });
+    const admin = (await request(s2.httpServer).post('/api/auth/register').send({ username: 'admin', password: '0000' })).body.token as string;
+    s2.store.setRegistration('open');
+    const kid = (await request(s2.httpServer).post('/api/auth/register').send({ username: 'kid', password: '0000' })).body.token as string;
+    const get = (p: string, t = admin) => request(s2.httpServer).get(p).set('Authorization', `Bearer ${t}`);
+    const post = (p: string, body: object, t = admin) => request(s2.httpServer).post(p).set('Authorization', `Bearer ${t}`).send(body);
+
+    expect((await get('/api/youtube/status')).body.data).toEqual({ configured: false, connected: false, canSetKeys: true, redirectUri: 'https://tv.example.com/api/youtube/callback' });
+    expect((await get('/api/youtube/connect')).body.error).toBe('youtube_not_configured');
+    expect((await post('/api/youtube/keys', { clientId: 'x.apps.googleusercontent.com', clientSecret: 'GOCSPX-abcdefghijklmnopqrstuv' }, kid)).status).toBe(403);
+    expect((await post('/api/youtube/keys', { clientId: 'nope', clientSecret: 'x' })).body.error).toBe('youtube_bad_keys');
+    expect((await post('/api/youtube/keys', { clientId: '123-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-abcdefghijklmnopqrstuv' })).body.ok).toBe(true);
+
+    // connecting: the phone opens Google; Google comes back to the callback with the signed state
+    const url = new URL((await get('/api/youtube/connect')).body.data.url);
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(url.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/youtube.force-ssl');
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://tv.example.com/api/youtube/callback');
+    const state = url.searchParams.get('state')!;
+    expect((await request(s2.httpServer).get(`/api/youtube/callback?state=${state}x&code=good`)).status).toBe(400);
+    const cb = await request(s2.httpServer).get(`/api/youtube/callback?state=${encodeURIComponent(state)}&code=good`);
+    expect(cb.status).toBe(200);
+    expect(cb.text).toContain('YouTube подключён');
+    expect((await get('/api/youtube/status')).body.data).toMatchObject({ configured: true, connected: true, channel: { title: 'Вова', avatar: 'me.jpg' } });
+    // someone else's account is not connected by that
+    expect((await get('/api/youtube/status', kid)).body.data.connected).toBe(false);
+    expect((await get('/api/youtube/feed', kid)).body.error).toBe('youtube_not_connected');
+
+    const feed = (await get('/api/youtube/feed')).body.data;
+    expect(feed.map((v: { id: string }) => v.id)).toEqual(['aaaaaaaaaa2', 'aaaaaaaaaa1']);
+    expect(feed[0]).toMatchObject({ duration: 3723, views: 1000, channel: 'Chan', thumb: 'https://i/aaaaaaaaaa2.jpg' });
+    expect((await get('/api/youtube/playlists')).body.data.map((p: { id: string }) => p.id)).toEqual(['liked', 'PLxxxxxxxxxxxx']);
+    expect((await get('/api/youtube/playlist?id=liked')).body.data.videos[0].id).toBe('aaaaaaaaaa1');
+    expect((await get('/api/youtube/video?id=aaaaaaaaaa1')).body.data).toMatchObject({ rating: 'like', description: 'desc' });
+    expect((await post('/api/youtube/rate', { id: 'aaaaaaaaaa1', rating: 'dislike' })).body.ok).toBe(true);
+    expect(calls.some((c) => c === 'POST https://www.googleapis.com/youtube/v3/videos/rate?id=aaaaaaaaaa1&rating=dislike')).toBe(true);
+    expect((await post('/api/youtube/rate', { id: 'aaaaaaaaaa1', rating: 'love' })).status).toBe(400);
+    const cm = (await get('/api/youtube/comments?id=aaaaaaaaaa1')).body.data;
+    expect(cm).toMatchObject({ next: 'p2', comments: [{ author: 'Аня', text: 'Класс', likes: 3, replies: 2 }] });
+    // the daily quota is said in words
+    expect((await get('/api/youtube/search?q=cats')).body.error).toBe('youtube_quota');
+    expect((await get('/api/youtube/video?id=../etc')).body.error).toBe('bad_video');
+
+    // the token survives a restart; Google revoking it asks to connect again
+    await s2.close();
+    refreshOk = false;
+    const s3 = createServer({ ...env(), GOOGLE_CLIENT_ID: '', OWNER_EMAIL: '', DATA_DIR: d, PUBLIC_URL: 'https://tv.example.com' }, { fetch: fake });
+    const g3 = (p: string) => request(s3.httpServer).get(p).set('Authorization', `Bearer ${admin}`);
+    expect((await g3('/api/youtube/status')).body.data.connected).toBe(true);
+    expect((await g3('/api/youtube/playlists')).body.error).toBe('youtube_reconnect');
+    expect((await g3('/api/youtube/status')).body.data.connected).toBe(false);
     await s3.close();
     fs.rmSync(d, { recursive: true, force: true });
   });

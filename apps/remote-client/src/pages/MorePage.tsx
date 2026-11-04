@@ -29,6 +29,31 @@ import { IdleEditor } from '../components/IdleEditor';
 import { PartyCard } from '../components/PartyCard';
 import { SystemPage } from './SystemPage';
 import { AndroidPage } from './AndroidPage';
+import { setPref } from '../lib/config';
+import { Youtube as YtIcon, ChevronRight as Chev } from 'lucide-react';
+
+/** Your YouTube library lives under Смотреть → Каналы → YouTube; this is the way there from the settings. */
+function YoutubePhoneCard() {
+  const go = useNav((s) => s.go);
+  return (
+    <button
+      className="panel flex items-center gap-3 p-4 text-left"
+      onClick={() => {
+        setPref('live.kind', 'youtube');
+        go('watch', 'channels');
+      }}
+    >
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#ff0033]/15 text-[#ff0033]">
+        <YtIcon size={22} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[15px] font-bold">YouTube на телефоне</span>
+        <span className="block text-xs text-fg-dim">Подписки, плейлисты, лайки и комментарии — без телевизора перед глазами</span>
+      </span>
+      <Chev size={18} className="text-fg-dim" />
+    </button>
+  );
+}
 
 /**
  * "Ещё": things you do now and then (cast, guest jukebox) and every setting, grouped by what it
@@ -204,6 +229,7 @@ function SubPage({ page, parent, onBack, onOpenMusic }: { page: Page; parent: Pa
     case 'youtube':
       body = (
         <>
+          <YoutubePhoneCard />
           <YoutubeAdsCard />
           <YoutubeAccountCard />
         </>

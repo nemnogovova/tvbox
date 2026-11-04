@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { create } from 'zustand';
 import { ChevronDown, ListPlus, Plus, Radio, Trash2, Tv } from 'lucide-react';
 import { Events, type IptvBrowseResult, type IptvChannel, type IptvPlaylist } from '@tvbox/shared';
 import { act, control, errorText, isOwner, request, toast, useStore } from '../store/store';
@@ -26,13 +27,18 @@ export function playChannel(c: IptvChannel): Promise<boolean> {
   return control({ type: 'PLAY_SOURCE', request: { source: 'iptv', channelId: c.id, title: c.name } });
 }
 
-export function ChannelsPage({ onWatch }: { onWatch: () => void }) {
+const useListPrefs = create<{ category?: string; playlist?: string }>(() => ({}));
+
+export function ChannelsPage() {
   const tvOnline = useStore((s) => s.presence.tvConnected);
   const owner = useStore(isOwner);
   const playing = useStore((s) => (s.player.source === 'iptv' ? s.player.title : null));
   const [country, setCountry] = useState<string | undefined>(undefined);
-  const [category, setCategory] = useState<string | undefined>(undefined);
-  const [playlist, setPlaylist] = useState<string | undefined>(undefined);
+  // the chosen category / playlist survive leaving the tab and coming back
+  const category = useListPrefs((s) => s.category);
+  const playlist = useListPrefs((s) => s.playlist);
+  const setCategory = (c: string | undefined) => useListPrefs.setState({ category: c });
+  const setPlaylist = (p: string | undefined) => useListPrefs.setState({ playlist: p });
   const [data, setData] = useState<IptvBrowseResult | null>(null);
   const [list, setList] = useState<IptvChannel[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -146,9 +152,8 @@ export function ChannelsPage({ onWatch }: { onWatch: () => void }) {
                 key={c.id}
                 c={c}
                 playing={playing === c.name}
-                onPlay={async () => {
-                  if (await playChannel(c)) onWatch();
-                }}
+                // stays on the list: what is on the TV shows in the bar below
+                onPlay={() => void playChannel(c)}
               />
             ))}
           </div>

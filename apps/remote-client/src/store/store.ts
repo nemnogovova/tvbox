@@ -23,9 +23,11 @@ import {
   type YoutubeState,
   type PartyState,
   type AndroidState,
+  type DirectInfo,
+  TV_REQUEST_EVENTS,
 } from '@tvbox/shared';
 import { getPref, getServerUrl, getToken, setServerUrl, setToken } from '../lib/config';
-import { startBackgroundControl, stopBackgroundControl } from '../lib/native';
+import { isNative, startBackgroundControl, stopBackgroundControl } from '../lib/native';
 
 export type ToastKind = 'info' | 'success' | 'error' | 'warning';
 export interface Toast {
@@ -48,6 +50,8 @@ interface Optimistic {
 export interface StoreState {
   serverUrl: string;
   conn: ConnStatus;
+  /** 'direct': commands go straight to the TV over the home Wi-Fi (local-first) */
+  link: 'server' | 'direct';
   auth: AuthState;
   user: User | null;
   authError: string | null;
@@ -80,6 +84,7 @@ export interface StoreState {
 const initial: StoreState = {
   serverUrl: getServerUrl(),
   conn: 'connecting',
+  link: 'server',
   auth: getToken() ? 'unknown' : 'anon',
   user: null,
   authError: null,
@@ -207,6 +212,14 @@ export function getSocket(): Socket | null {
 
 export function request<T = unknown>(event: string, data?: unknown, timeoutMs = 25000): Promise<Ack<T>> {
   return new Promise((resolve) => {
+    const d = directLink();
+    if (d && DIRECT_EVENTS.has(event)) {
+      d.timeout(timeoutMs).emit(event, data ?? {}, (err: Error | null, res: Ack<T>) => {
+        if (err) resolve({ ok: false, error: 'tv_timeout' });
+        else resolve(res && typeof res === 'object' ? res : { ok: true });
+      });
+      return;
+    }
     const s = socket;
     if (!s) return resolve({ ok: false, error: 'offline' });
     const send = () =>
@@ -283,6 +296,7 @@ function authenticate(): void {
       set({ auth: 'authed', user: res.user, authError: null, deniedEmail: null, kickedReason: null });
       pendingInvite = null;
       loadMusicSources();
+      void setupDirect();
       if (getPref('bgControl', true)) void startBackgroundControl(get().serverUrl, token);
     } else {
       if (res?.error && res.error !== 'missing_credentials') setToken(null);
@@ -311,7 +325,8 @@ export function connect(): void {
     void checkServer(url);
   });
   s.on('disconnect', (reason) => {
-    set({ conn: 'offline' });
+    // the internet (or the server) is gone, the TV on the Wi-Fi is still here: keep going
+    set({ conn: directLink() ? 'online' : 'offline' });
     // the server closed this connection itself (e.g. the owner changed this account's role):
     // socket.io does not reconnect on its own then — do it, unless access was taken away
     if (reason === 'io server disconnect' && getToken())
@@ -319,13 +334,13 @@ export function connect(): void {
         if (socket === s && !s.connected) s.connect();
       }, 800);
   });
-  s.on('connect_error', () => set({ conn: 'offline' }));
+  s.on('connect_error', () => set({ conn: directLink() ? 'online' : 'offline' }));
 
   s.on(Events.SYNC, (p: SyncPayload) => {
     const prev = get().user;
     set({
       ...(p.user ? { user: p.user } : {}),
-      presence: p.presence,
+      presence: directLink() ? { ...(serverPresence = p.presence), tvConnected: true } : (serverPresence = p.presence),
       player: p.player || { ...EMPTY_PLAYER_STATE },
       playerReceivedAt: Date.now(),
       catalog: p.catalog || [],
@@ -339,18 +354,16 @@ export function connect(): void {
     // another home: its TV has its own music servers
     if (prev && p.user && p.user.homeId !== prev.homeId) loadMusicSources();
   });
-  s.on(Events.APPS_STATE, (a: AppsState) => set({ apps: a }));
-  s.on(Events.YOUTUBE_STATE, (y: YoutubeState) => set({ youtube: y }));
-  s.on(Events.ANDROID_STATE, (a: AndroidState) => set({ android: a }));
+  tvEvents(s);
   s.on(Events.PARTY, (p: PartyState | null) => set({ party: p || null }));
-  s.on(Events.PRESENCE, (p: PresenceInfo) => set({ presence: p }));
-  s.on(Events.PLAYER_STATE, (p: PlayerState) => {
-    const o = get().optimistic;
-    set({ player: p, playerReceivedAt: Date.now(), optimistic: o && o.until > Date.now() ? o : null });
+  s.on(Events.PRESENCE, (p: PresenceInfo) => {
+    const was = get().presence.tvConnected;
+    // the server lost the TV (its internet), the phone still has it over the Wi-Fi
+    serverPresence = p;
+    set({ presence: directLink() ? { ...p, tvConnected: true } : p });
+    // the TV came (back) online: it may listen on the Wi-Fi with a fresh key
+    if (p.tvConnected && !was) void setupDirect();
   });
-  s.on(Events.CATALOG, (c: MediaItem[]) => set({ catalog: c }));
-  s.on(Events.TORRENTS, (t: TorrentInfo[]) => set({ torrents: t }));
-  s.on(Events.IDLE, (i: IdleSettings) => set({ idle: i }));
   s.on(Events.ADMIN, (a: AdminState) => {
     const pendingOf = (x: AdminState | null) => x?.server?.pending || [];
     const was = new Set(pendingOf(get().admin).map((x) => x.id));
@@ -371,6 +384,109 @@ export function connect(): void {
   s.on(Events.LINK_DONE, (p: { token: string }) => {
     if (p?.token && linkWaiter) linkWaiter(p.token);
   });
+}
+
+/** What the TV itself pushes — the same through the server and straight over the Wi-Fi. */
+function tvEvents(s: Socket): void {
+  s.on(Events.APPS_STATE, (a: AppsState) => set({ apps: a }));
+  s.on(Events.YOUTUBE_STATE, (y: YoutubeState) => set({ youtube: y }));
+  s.on(Events.ANDROID_STATE, (a: AndroidState) => set({ android: a }));
+  s.on(Events.PLAYER_STATE, (p: PlayerState) => {
+    const o = get().optimistic;
+    set({ player: p, playerReceivedAt: Date.now(), optimistic: o && o.until > Date.now() ? o : null });
+  });
+  s.on(Events.CATALOG, (c: MediaItem[]) => set({ catalog: c }));
+  s.on(Events.TORRENTS, (t: TorrentInfo[]) => set({ torrents: t }));
+  s.on(Events.IDLE, (i: IdleSettings) => set({ idle: i }));
+}
+
+// ---------------------------------------------------------------------------
+// Local-first: straight to the TV over the home Wi-Fi (#17)
+// ---------------------------------------------------------------------------
+// The server vouches for who we are (a short ticket signed with the TV's key); then commands,
+// the touchpad and the TV's state go phone ↔ TV directly — faster, and the remote keeps working
+// when the internet drops. A web page served over https can't open plain ws:// to the flat's
+// network, so this is for the Android app (and for the remote opened from the TV in local mode).
+
+const DIRECT_EVENTS = new Set<string>([...TV_REQUEST_EVENTS, Events.INPUT]);
+let direct: Socket | null = null;
+let directOk = false;
+let directTicket = '';
+let directTry = 0;
+/** what the server last said about the home (true again once the Wi-Fi link is gone) */
+let serverPresence: PresenceInfo | null = null;
+
+function directLink(): Socket | null {
+  return directOk && direct?.connected ? direct : null;
+}
+
+export function dropDirect(): void {
+  directTry++;
+  directOk = false;
+  direct?.removeAllListeners();
+  direct?.disconnect();
+  direct = null;
+  if (get().link !== 'server') set({ link: 'server', conn: socket?.connected ? 'online' : 'offline', ...(serverPresence ? { presence: serverPresence } : {}) });
+}
+
+const canDirect = () => isNative() || (typeof location !== 'undefined' && location.protocol === 'http:');
+
+function hello(s: Socket): void {
+  s.timeout(4000).emit(Events.DIRECT_HELLO, { ticket: directTicket }, (err: Error | null, res: Ack<unknown>) => {
+    if (direct !== s) return;
+    if (!err && res?.ok) {
+      directOk = true;
+      set({ link: 'direct', conn: 'online', presence: { ...get().presence, tvConnected: true } });
+    } else {
+      // the TV restarted with a new key, or the ticket ran out while the phone slept
+      dropDirect();
+      setTimeout(() => void setupDirect(), 30000);
+    }
+  });
+}
+
+export async function setupDirect(): Promise<void> {
+  if (!canDirect() || !socket?.connected || get().auth !== 'authed') return;
+  const id = ++directTry;
+  const r = await request<DirectInfo>(Events.DIRECT_TICKET, {}, 5000);
+  if (id !== directTry) return;
+  if (!r.ok || !r.data?.urls?.length) return dropDirect();
+  directTicket = r.data.ticket;
+  // already linked: just show the TV the fresh ticket
+  if (direct?.connected) return hello(direct);
+  dropDirect();
+  const mine = ++directTry;
+  for (const url of r.data.urls) {
+    const s = io(url, { transports: ['websocket'], reconnection: true, reconnectionDelay: 1000, reconnectionDelayMax: 5000, timeout: 2500 });
+    const reached = await new Promise<boolean>((resolve) => {
+      s.once('connect', () => resolve(true));
+      s.once('connect_error', () => resolve(false));
+    });
+    if (mine !== directTry) {
+      s.disconnect();
+      return;
+    }
+    if (!reached) {
+      // not on the same Wi-Fi (mobile data, another flat): the server it is
+      s.removeAllListeners();
+      s.disconnect();
+      continue;
+    }
+    direct = s;
+    tvEvents(s);
+    // the server is away: the TV's own notices still arrive this way
+    s.on(Events.TOAST, (t: { kind?: ToastKind; message: string }) => !socket?.connected && t?.message && toast(t.message, t.kind || 'info'));
+    s.on('connect', () => hello(s));
+    s.on('disconnect', (reason) => {
+      if (direct !== s) return;
+      directOk = false;
+      set({ link: 'server', conn: socket?.connected ? 'online' : 'offline', ...(serverPresence ? { presence: serverPresence } : {}) });
+      // the TV ended it (the ticket ran out / the TV restarted): get a new one from the server
+      if (reason === 'io server disconnect') setTimeout(() => void setupDirect(), 500);
+    });
+    hello(s);
+    return;
+  }
 }
 
 /** Which protocol the server speaks (an old one silently drops new commands). */
@@ -498,6 +614,7 @@ export function signInWithToken(token: string): void {
 }
 
 export function signOut(): void {
+  dropDirect();
   void stopBackgroundControl();
   setToken(null);
   set({ auth: 'anon', user: null, admin: null, musicSources: null });
@@ -505,6 +622,7 @@ export function signOut(): void {
 }
 
 export function changeServer(url: string | null): void {
+  dropDirect();
   setServerUrl(url);
   set({ serverUrl: getServerUrl() });
   connect();
@@ -600,8 +718,9 @@ function flushInput(): void {
   inputQueue = [];
   // pure mouse movement goes "volatile": when the link is busy, stale moves are dropped instead of
   // piling up; clicks / keys / text are always delivered
-  if (events.every((e) => e.t === 'move')) socket?.volatile.emit(Events.INPUT, { events });
-  else socket?.emit(Events.INPUT, { events });
+  const s = directLink() || socket;
+  if (events.every((e) => e.t === 'move')) s?.volatile.emit(Events.INPUT, { events });
+  else s?.emit(Events.INPUT, { events });
 }
 
 export function sendInput(e: InputEvent, immediate = false): void {

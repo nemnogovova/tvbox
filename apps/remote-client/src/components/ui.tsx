@@ -211,10 +211,11 @@ export function Section({ title, icon, children, right }: { title: string; icon?
 export function TvStatusPill() {
   const tv = useStore((s) => s.presence.tvConnected);
   const conn = useStore((s) => s.conn);
-  const label = conn !== 'online' ? 'Нет связи' : tv ? 'ТВ в сети' : 'ТВ офлайн';
-  const color = conn !== 'online' ? 'bg-warn' : tv ? 'bg-ok' : 'bg-bad';
+  const direct = useStore((s) => s.link === 'direct');
+  const label = direct ? 'ТВ рядом' : conn !== 'online' ? 'Нет связи' : tv ? 'ТВ в сети' : 'ТВ офлайн';
+  const color = direct || (conn === 'online' && tv) ? 'bg-ok' : conn !== 'online' ? 'bg-warn' : 'bg-bad';
   return (
-    <span className="chip bg-white/5 text-fg-muted">
+    <span className="chip bg-white/5 text-fg-muted" title={direct ? 'Телефон и телевизор связаны напрямую по Wi-Fi' : undefined}>
       <span className={cx('h-2 w-2 rounded-full', color, conn !== 'online' && 'animate-pulse-dot')} />
       {label}
     </span>

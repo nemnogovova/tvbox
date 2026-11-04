@@ -55,6 +55,10 @@ interface StoreData {
   legacyHomeId?: string;
   /** Twitch application keys set by the server admin from the remote (.env TWITCH_* wins) */
   twitch?: { clientId: string; clientSecret: string };
+  /** Google OAuth client for YouTube set from the remote (.env YOUTUBE_* wins) */
+  youtube?: { clientId: string; clientSecret: string };
+  /** each account's connected YouTube (refresh token) */
+  youtubeTokens?: Record<string, { refreshToken: string; channelId?: string; channelTitle?: string; avatar?: string; connectedAt: number }>;
 }
 
 /** TVBox ≤ 3.1: one TV, accounts with a global role. */
@@ -140,6 +144,11 @@ export class JsonStore {
           parsed.twitch && typeof parsed.twitch.clientId === 'string' && typeof parsed.twitch.clientSecret === 'string'
             ? { clientId: parsed.twitch.clientId, clientSecret: parsed.twitch.clientSecret }
             : undefined,
+        youtube:
+          parsed.youtube && typeof parsed.youtube.clientId === 'string' && typeof parsed.youtube.clientSecret === 'string'
+            ? { clientId: parsed.youtube.clientId, clientSecret: parsed.youtube.clientSecret }
+            : undefined,
+        youtubeTokens: parsed.youtubeTokens && typeof parsed.youtubeTokens === 'object' ? parsed.youtubeTokens : undefined,
       };
     }
     const migrated = this.migrateV1(parsed);
@@ -239,6 +248,28 @@ export class JsonStore {
   setTwitchKeys(keys: { clientId: string; clientSecret: string } | null): void {
     if (keys) this.data.twitch = keys;
     else delete this.data.twitch;
+    this.persist();
+  }
+
+  get youtubeKeys(): { clientId: string; clientSecret: string } | null {
+    return this.data.youtube || null;
+  }
+
+  setYoutubeKeys(keys: { clientId: string; clientSecret: string } | null): void {
+    if (keys) this.data.youtube = keys;
+    else delete this.data.youtube;
+    this.persist();
+  }
+
+  youtubeToken(accountId: string) {
+    return this.data.youtubeTokens?.[accountId] || null;
+  }
+
+  setYoutubeToken(accountId: string, t: NonNullable<StoreData['youtubeTokens']>[string] | null): void {
+    const all = { ...(this.data.youtubeTokens || {}) };
+    if (t) all[accountId] = t;
+    else delete all[accountId];
+    this.data.youtubeTokens = all;
     this.persist();
   }
 

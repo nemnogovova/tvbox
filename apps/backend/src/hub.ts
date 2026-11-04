@@ -13,6 +13,7 @@ import {
   normalizeLinkCode,
   randomCode,
   type Ack,
+  type DirectInfo,
   type AccountRole,
   type AdminState,
   type AppsState,
@@ -37,6 +38,13 @@ import {
 } from '@tvbox/shared';
 import { PARTY_PER_GUEST } from './party';
 import type { BackendConfig } from './config';
+import crypto from 'node:crypto';
+
+/** The same ticket format the TV checks (apps/tv-client/electron/core/direct.ts). */
+export function signDirectTicket(key: string, t: { u: string; n: string; r: string; h: string; d?: boolean; x: number }): string {
+  const body = Buffer.from(JSON.stringify(t)).toString('base64url');
+  return `${body}.${crypto.createHmac('sha256', key).update(body).digest('base64url')}`;
+}
 import type { Account, JsonStore } from './store';
 import type { AuthService } from './auth';
 
@@ -74,6 +82,8 @@ interface HomeRuntime {
   party: PartyState | null;
   /** The TV has a music server: party guests can search it */
   music: boolean;
+  /** Local-first: where the TV listens on its Wi-Fi and the key it checks tickets with */
+  direct: { urls: string[]; key: string } | null;
 }
 
 /** A home with the guest jukebox on, found by the code from the QR. */
@@ -131,7 +141,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   const runtime = (homeId: string): HomeRuntime => {
     let r = runtimes.get(homeId);
     if (!r) {
-      r = { tv: null, player: { ...EMPTY_PLAYER_STATE }, catalog: [], torrents: [], idle: null, apps: null, youtube: null, party: null, music: false };
+      r = { tv: null, player: { ...EMPTY_PLAYER_STATE }, catalog: [], torrents: [], idle: null, apps: null, youtube: null, party: null, music: false, direct: null };
       runtimes.set(homeId, r);
     }
     return r;
@@ -469,6 +479,25 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       reply(ack, { ok: true, data: { homeId } });
       refreshAccount(user.id);
       broadcastAdmin();
+    });
+
+    // ------------------------------------------------------------- local-first: phone ↔ TV over the Wi-Fi
+    socket.on(Events.DIRECT_OFFER, (p: { urls?: unknown; key?: unknown } | null) => {
+      const homeId = socket.data.homeId;
+      if (!socket.data.isTv || !homeId || tvOf(homeId) !== socket) return;
+      const urls = (Array.isArray(p?.urls) ? p.urls : []).map(String).filter((u) => /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+:\d{2,5}$/.test(u)).slice(0, 4);
+      const key = typeof p?.key === 'string' && /^[0-9a-f]{32,128}$/.test(p.key) ? p.key : '';
+      runtime(homeId).direct = urls.length && key ? { urls, key } : null;
+    });
+    socket.on(Events.DIRECT_TICKET, (_d: unknown, ack?: AckFn) => {
+      const user = freshUser();
+      const homeId = socket.data.homeId;
+      if (!user || socket.data.isTv || !homeId) return reply(ack, { ok: false, error: 'unauthorized' });
+      const d = runtimes.get(homeId)?.direct;
+      if (!d) return reply(ack, { ok: false, error: 'no_direct' });
+      const exp = Date.now() + 2 * 3600_000;
+      const ticket = signDirectTicket(d.key, { u: user.id, n: user.name, r: user.role, h: homeId, d: !!store.getHome(homeId)?.dictatorMode, x: exp });
+      reply(ack, { ok: true, data: { urls: d.urls, ticket, exp } satisfies DirectInfo });
     });
 
     // ------------------------------------------------------------- remote -> TV requests

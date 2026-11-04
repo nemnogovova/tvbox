@@ -171,3 +171,15 @@ describe('Twitch links', () => {
     expect(classifyLink('https://youtu.be/abc')).toBe('youtube');
   });
 });
+
+import { extractPlayPackage } from './util';
+describe('Google Play links', () => {
+  it('finds the package', () => {
+    expect(extractPlayPackage('https://play.google.com/store/apps/details?id=com.spotify.tv.android&hl=ru')).toBe('com.spotify.tv.android');
+    expect(extractPlayPackage('https://play.google.com/store/apps/details?hl=ru&id=tv.twitch.android.app')).toBe('tv.twitch.android.app');
+    expect(extractPlayPackage('market://details?id=ru.kinopoisk.tv')).toBe('ru.kinopoisk.tv');
+    expect(extractPlayPackage('https://play.google.com/store/search?q=spotify')).toBeNull();
+    expect(extractPlayPackage('https://play.google.com/store/apps/details?id=bad')).toBeNull();
+    expect(classifyLink('https://play.google.com/store/apps/details?id=com.spotify.tv.android')).toBe('play');
+  });
+});

@@ -16,7 +16,7 @@ import { Events, normalizeLinkCode, type IndexerKind, type IndexerStatus, type P
 import { FastForward, FolderOpen, Minus, MonitorCog, Plus } from 'lucide-react';
 import { useTvSettings } from '../store/tvSettings';
 import { Clapperboard, Download, House, Globe, PlugZap } from 'lucide-react';
-import { act, changeServer, isOwner, request, useStore, errorText, toast } from '../store/store';
+import { act, changeServer, dropDirect, isOwner, request, setupDirect, useStore, errorText, toast } from '../store/store';
 import { Section, Spinner, Toggle, cx } from '../components/ui';
 import { navigate } from '../components/LinkPage';
 import { hostOf } from '../components/AuthScreen';
@@ -184,6 +184,8 @@ const SCALES = [
 /** Internet server or "home network only" (#17): the TV re-pairs with a new QR code. */
 export function TvServerCard() {
   const s = useTvSettingsLoaded();
+  const save = useTvSettings((st) => st.save);
+  const direct = useStore((st) => st.link === 'direct');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!s?.server) return null; // TV older than 3.3
@@ -202,6 +204,23 @@ export function TvServerCard() {
           ? `Пульт открывается с самого телевизора: ${hostOf(s.server.url) || 'адрес в домашней сети'}. Работает, пока телефон в той же Wi-Fi сети.`
           : 'Пульт работает откуда угодно. Если интернет-сервер недоступен, телевизор может работать без него — только в домашней сети.'}
       </p>
+      {!local && s.lanDirect !== undefined && (
+        <div className="mt-4 flex items-start gap-3 rounded-2xl bg-ink-800 p-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold">Напрямую по Wi-Fi</div>
+            <p className="mt-0.5 text-xs leading-snug text-fg-dim">
+              {s.lanDirect
+                ? direct
+                  ? 'Этот телефон сейчас управляет телевизором напрямую — быстрее и без интернета.'
+                  : s.lanDirectInfo
+                    ? `Включено${s.lanDirectInfo.clients ? ` · телефонов рядом: ${s.lanDirectInfo.clients}` : ''}. Работает в приложении TVBox для Android, когда телефон в той же Wi-Fi сети.`
+                    : 'Не получилось открыть порт на телевизоре.'
+                : 'Приложение на телефоне в той же Wi-Fi сети управляет телевизором без интернет-сервера: быстрее отклик, пульт работает, даже если интернет пропал. При включении Windows один раз спросит разрешение для сети — нажмите «Разрешить» (тачпадом пульта).'}
+            </p>
+          </div>
+          <Toggle checked={!!s.lanDirect} onChange={(v) => void save({ lanDirect: v }).then(() => (v ? setTimeout(() => void setupDirect(), 800) : dropDirect()))} />
+        </div>
+      )}
       {confirm ? (
         <div className="mt-3 rounded-2xl bg-ink-800 p-3">
           <p className="text-xs leading-snug text-fg-muted">

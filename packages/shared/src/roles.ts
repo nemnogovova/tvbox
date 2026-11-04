@@ -113,6 +113,7 @@ export const CATEGORY_BY_EVENT: Record<string, CommandCategory> = {
   [Events.ANDROID_OPEN]: 'apps',
   [Events.ANDROID_KEY]: 'apps',
   [Events.ANDROID_STOP]: 'apps',
+  [Events.ANDROID_PLAY_INSTALL]: 'apps-admin',
   [Events.ANDROID_INSTALL]: 'admin',
   [Events.ANDROID_UNINSTALL]: 'admin',
   [Events.ANDROID_HYPERVISOR]: 'admin',

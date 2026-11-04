@@ -17,6 +17,9 @@ export interface BackendConfig {
   /** Twitch application (dev.twitch.tv): search, popular and live channels */
   twitchClientId: string;
   twitchClientSecret: string;
+  /** Google OAuth client with a secret (Google Cloud → Credentials) + YouTube Data API v3 enabled */
+  youtubeClientId: string;
+  youtubeClientSecret: string;
   turnHost: string;
   dataDir: string;
   staticDir: string;
@@ -62,6 +65,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
     turnSecret: (env.TURN_SECRET || '').trim(),
     twitchClientId: (env.TWITCH_CLIENT_ID || '').trim(),
     twitchClientSecret: (env.TWITCH_CLIENT_SECRET || '').trim(),
+    youtubeClientId: (env.YOUTUBE_CLIENT_ID || '').trim(),
+    youtubeClientSecret: (env.YOUTUBE_CLIENT_SECRET || '').trim(),
     turnHost: (env.TURN_HOST || '').trim(),
     dataDir,
     staticDir: path.resolve(env.STATIC_DIR || path.resolve(__dirname, '..', '..', 'remote-client', 'dist')),

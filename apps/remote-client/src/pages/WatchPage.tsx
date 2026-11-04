@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Search, X } from 'lucide-react';
-import { useStore } from '../store/store';
+import { Pause, Play, Search, SkipBack, SkipForward, X } from 'lucide-react';
+import { control, useStore } from '../store/store';
 import { useBack } from '../lib/back';
 import { UnifiedSearch } from '../components/UnifiedSearch';
 import { useNav, type WatchView } from '../store/nav';
@@ -10,22 +10,30 @@ import { LibraryPage } from './LibraryPage';
 import { DownloadsPage } from './DownloadsPage';
 import { ChannelsPage } from './ChannelsPage';
 import { TwitchPage } from './TwitchPage';
+import { YoutubePage } from './YoutubePage';
 import { getPref, setPref } from '../lib/config';
 
-/** "Каналы": TV channels and Twitch — both are live streams. The last choice is remembered. */
-function LiveView({ onWatch }: { onWatch: () => void }) {
-  const [kind, setKind] = useState<'tv' | 'twitch'>(() => (getPref<string>('live.kind', 'tv') === 'twitch' ? 'twitch' : 'tv'));
-  const pick = (k: 'tv' | 'twitch') => {
+type LiveKind = 'tv' | 'twitch' | 'youtube';
+const KIND_ON: Record<LiveKind, string> = { tv: 'bg-fg text-ink-950', twitch: 'bg-[#9146ff] text-white', youtube: 'bg-[#ff0033] text-white' };
+
+/** "Каналы": TV channels, Twitch and your YouTube subscriptions. The last choice is remembered. */
+function LiveView({ onRemote }: { onRemote: () => void }) {
+  const [kind, setKind] = useState<LiveKind>(() => {
+    const k = getPref<string>('live.kind', 'tv');
+    return k === 'twitch' || k === 'youtube' ? k : 'tv';
+  });
+  const pick = (k: LiveKind) => {
     setKind(k);
     setPref('live.kind', k);
   };
   return (
     <div className="flex flex-col gap-4">
-      <div role="tablist" aria-label="Какие каналы" className="flex gap-2">
+      <div role="tablist" aria-label="Какие каналы" className="flex flex-wrap gap-2">
         {(
           [
             ['tv', 'ТВ-каналы'],
             ['twitch', 'Twitch'],
+            ['youtube', 'YouTube'],
           ] as const
         ).map(([k, label]) => (
           <button
@@ -34,15 +42,47 @@ function LiveView({ onWatch }: { onWatch: () => void }) {
             aria-selected={kind === k}
             onClick={() => pick(k)}
             className={cx(
-              'rounded-full px-4 py-1.5 text-sm font-bold transition',
-              kind === k ? (k === 'twitch' ? 'bg-[#9146ff] text-white' : 'bg-fg text-ink-950') : 'bg-ink-800 text-fg-muted hover:text-fg',
+              'rounded-full px-3.5 py-1.5 text-sm font-bold transition min-[370px]:px-4',
+              kind === k ? KIND_ON[k] : 'bg-ink-800 text-fg-muted hover:text-fg',
             )}
           >
             {label}
           </button>
         ))}
       </div>
-      {kind === 'twitch' ? <TwitchPage onWatch={onWatch} /> : <ChannelsPage onWatch={onWatch} />}
+      {kind === 'twitch' ? <TwitchPage /> : kind === 'youtube' ? <YoutubePage /> : <ChannelsPage />}
+      <NowOnTvBar onRemote={onRemote} />
+    </div>
+  );
+}
+
+/**
+ * Picking a channel does not take you away from the list: what is on the TV sits at the bottom —
+ * pause, the next / previous channel, and the full remote one tap away.
+ */
+function NowOnTvBar({ onRemote }: { onRemote: () => void }) {
+  const p = useStore((s) => s.player);
+  if (p.source !== 'iptv' && p.source !== 'twitch' && p.source !== 'youtube') return null;
+  const loading = p.status === 'loading';
+  return (
+    <div className="sticky bottom-2 z-20 mt-2 flex items-center gap-2 rounded-2xl border border-white/[0.06] bg-ink-800/95 p-2 pl-3 shadow-[0_12px_40px_-10px_rgba(0,0,0,0.8)] backdrop-blur">
+      <button className="min-w-0 flex-1 text-left" onClick={onRemote}>
+        <span className="block text-[10px] font-bold uppercase tracking-wider text-fg-dim">{p.status === 'error' ? 'Не показывает' : loading ? 'Включаем…' : 'Сейчас на ТВ'}</span>
+        <span className="block truncate text-sm font-bold">{p.title}</span>
+      </button>
+      {p.source === 'iptv' && (
+        <button className="icon-btn h-10 w-10 bg-ink-700" aria-label="Предыдущий канал" onClick={() => void control({ type: 'PREVIOUS' })}>
+          <SkipBack size={17} />
+        </button>
+      )}
+      <button className="icon-btn h-10 w-10 bg-ember text-ink-950" aria-label={p.status === 'playing' ? 'Пауза' : 'Играть'} onClick={() => void control({ type: 'PLAY_PAUSE' })}>
+        {p.status === 'playing' ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
+      </button>
+      {p.source === 'iptv' && (
+        <button className="icon-btn h-10 w-10 bg-ink-700" aria-label="Следующий канал" onClick={() => void control({ type: 'NEXT' })}>
+          <SkipForward size={17} />
+        </button>
+      )}
     </div>
   );
 }
@@ -119,7 +159,7 @@ export function WatchPage({ onWatch }: { onWatch: () => void }) {
       ) : view === 'library' ? (
         <LibraryPage />
       ) : view === 'channels' ? (
-        <LiveView onWatch={onWatch} />
+        <LiveView onRemote={onWatch} />
       ) : (
         <DownloadsPage />
       )}

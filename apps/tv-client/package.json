@@ -1,6 +1,6 @@
 {
   "name": "@tvbox/tv-client",
-  "version": "3.3.2",
+  "version": "3.3.5",
   "private": true,
   "description": "TVBox — TV client",
   "author": "nemnogovova",
@@ -32,6 +32,10 @@
       {
         "from": "../remote-client/dist",
         "to": "remote"
+      },
+      {
+        "from": "resources/tvbox-helper.apk",
+        "to": "android/tvbox-helper.apk"
       }
     ],
     "asar": true,

@@ -126,7 +126,8 @@ export const Events = {
   ANDROID_OPEN: 'android:open', // remote -> tv ({pkg?, search?}) starts Android if needed and shows it
   ANDROID_STOP: 'android:stop', // remote -> tv: shuts Android down
   ANDROID_KEY: 'android:key', // remote -> tv ({key: 'home' | 'back' | 'menu' | 'settings' | …})
-  ANDROID_APPS: 'android:apps', // remote -> tv (ack: AndroidApp[]) // remote -> tv (ack: TwitchRecent[]) channels watched on this TV, newest first // owner -> tv ({url: 'local' | 'cloud' | https://…}); the TV re-pairs there
+  ANDROID_APPS: 'android:apps', // remote -> tv (ack: AndroidApp[])
+  ANDROID_PLAY_INSTALL: 'android:play:install', // remote -> tv ({pkg} or {url}: a Play Store link) opens the app's page and installs it // remote -> tv (ack: TwitchRecent[]) channels watched on this TV, newest first // owner -> tv ({url: 'local' | 'cloud' | https://…}); the TV re-pairs there
 
   // ---- guest jukebox ----
   PARTY_SET: 'party:set', // owner -> server ({on}) (ack: PartyState | null)
@@ -137,6 +138,11 @@ export const Events = {
   WEBRTC_ANSWER: 'webrtc:answer',
   WEBRTC_ICE: 'webrtc:ice',
   WEBRTC_LEAVE: 'webrtc:leave',
+
+  // ---- local-first: phone ↔ TV straight over the home Wi-Fi ----
+  DIRECT_OFFER: 'direct:offer', // tv -> server {urls, key}: where the TV listens on the LAN and the key tickets are signed with
+  DIRECT_TICKET: 'direct:ticket', // remote -> server, ack {urls, ticket, exp}
+  DIRECT_HELLO: 'direct:hello', // remote -> TV (direct) {ticket}
 
   // ---- misc ----
   TOAST: 'toast', // tv/server -> remotes, short notification
@@ -202,6 +208,7 @@ export const TV_REQUEST_EVENTS = [
   Events.ANDROID_STOP,
   Events.ANDROID_KEY,
   Events.ANDROID_APPS,
+  Events.ANDROID_PLAY_INSTALL,
   Events.IPTV_BROWSE,
   Events.IPTV_PLAYLIST_ADD,
   Events.IPTV_PLAYLIST_REMOVE,

@@ -142,6 +142,9 @@ describe.skipIf(process.platform !== 'linux')('AndroidManager install', () => {
     expect(fs.existsSync(path.join(root, 'sdk', 'emulator', 'emulator'))).toBe(true);
     expect(fs.existsSync(path.join(root, 'sdk', 'system-images', 'android-34', 'google-tv', 'x86', 'system.img'))).toBe(true);
     expect(fs.readFileSync(path.join(root, 'avd', 'tvbox.avd', 'config.ini'), 'utf-8')).toContain('PlayStore.enabled=true');
+    // the emulator calls an SDK folder broken without these two
+    expect(fs.existsSync(path.join(root, 'sdk', 'platform-tools'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'sdk', 'platforms'))).toBe(true);
     expect(fs.readFileSync(path.join(root, 'avd', 'tvbox.ini'), 'utf-8')).toContain('target=android-34');
     expect(fs.existsSync(path.join(root, 'download'))).toBe(false);
     expect(steps.some((s) => s.startsWith('Скачиваем: Google TV'))).toBe(true);
@@ -155,4 +158,17 @@ describe.skipIf(process.platform !== 'linux')('AndroidManager install', () => {
     expect(fs.existsSync(root)).toBe(false);
     expect(m.state.phase).toBe('absent');
   }, 30_000);
+});
+
+import { parseResumed, LAUNCHERS } from './android';
+describe('what is in front inside Android', () => {
+  it('reads the resumed activity and recognises Google TV home', () => {
+    const out = `  ResumedActivity: ActivityRecord{1a2b3c u0 com.spotify.tv.android/.SpotifyTVActivity t12}
+    mResumedActivity: ActivityRecord{1a2b3c u0 com.spotify.tv.android/.SpotifyTVActivity t12}`;
+    expect(parseResumed(out)).toBe('com.spotify.tv.android');
+    expect(parseResumed('topResumedActivity=ActivityRecord{9f u0 com.google.android.apps.tv.launcherx/.home.HomeActivity t3}')).toBe('com.google.android.apps.tv.launcherx');
+    expect(parseResumed('nothing here')).toBeNull();
+    expect(LAUNCHERS.test('com.google.android.apps.tv.launcherx')).toBe(true);
+    expect(LAUNCHERS.test('com.spotify.tv.android')).toBe(false);
+  });
 });

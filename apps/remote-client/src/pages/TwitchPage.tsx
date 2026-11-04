@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Search, Twitch, Users } from 'lucide-react';
+import { create } from 'zustand';
+import { ChevronLeft, ExternalLink, Search, Twitch, Users } from 'lucide-react';
 import { Events, extractTwitch, type TwitchChannelInfo, type TwitchRecent } from '@tvbox/shared';
 import { control, errorText, request, toast, useStore } from '../store/store';
 import { Empty, Section, Spinner, cx } from '../components/ui';
@@ -33,13 +34,22 @@ async function api<T>(serverUrl: string, path: string, init?: RequestInit): Prom
   }
 }
 
+interface SearchResult {
+  live: TwitchChannelInfo[];
+  offline: TwitchChannelInfo[];
+  categories: { id: string; name: string; image: string }[];
+}
+
+/** What the page shows survives going to another tab and back (nothing to redo after picking a stream) */
+const usePage = create<{ q: string; found: SearchResult | null; cat: { id: string; name: string } | null; catStreams: TwitchChannelInfo[] | null }>(() => ({ q: '', found: null, cat: null, catStreams: null }));
+
 export function playTwitch(c: { login: string; name?: string }): Promise<boolean> {
   return control({ type: 'PLAY_SOURCE', request: { source: 'twitch', channel: c.login, title: c.name || c.login } });
 }
 
 const viewers = (n?: number) => (!n ? '' : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace('.', ',')} тыс.` : String(n));
 
-export function TwitchPage({ onWatch }: { onWatch: () => void }) {
+export function TwitchPage() {
   const serverUrl = useStore((s) => s.serverUrl);
   const tvOnline = useStore((s) => s.presence.tvConnected);
   const playing = useStore((s) => (s.player.source === 'twitch' ? s.player.title : null));
@@ -48,9 +58,16 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
   const [recent, setRecent] = useState<TwitchRecent[]>([]);
   const [live, setLive] = useState<Map<string, TwitchChannelInfo>>(new Map());
   const [top, setTop] = useState<TwitchChannelInfo[] | null>(null);
-  const [q, setQ] = useState('');
-  const [found, setFound] = useState<TwitchChannelInfo[] | null>(null);
+  const { q, found, cat, catStreams } = usePage();
+  const setQ = (v: string) => usePage.setState({ q: v });
+  const setFound = (v: SearchResult | null) => usePage.setState({ found: v });
   const [searching, setSearching] = useState(false);
+  const lang = (navigator.language || 'ru').slice(0, 2).toLowerCase();
+  const openCategory = async (c: { id: string; name: string }) => {
+    usePage.setState({ cat: c, catStreams: null });
+    const r = await api<TwitchChannelInfo[]>(serverUrl, `/api/twitch/category?id=${c.id}&lang=${lang}`);
+    usePage.setState({ catStreams: r.ok ? r.data || [] : [] });
+  };
 
   const loadStatus = useCallback(async () => {
     const r = await api<Status>(serverUrl, '/api/twitch/status');
@@ -79,9 +96,8 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
     const logins = recent.map((r) => r.channel);
     if (logins.length)
       void api<TwitchChannelInfo[]>(serverUrl, `/api/twitch/live?logins=${logins.join(',')}`).then((r) => r.ok && setLive(new Map((r.data || []).map((c) => [c.login, c]))));
-    const lang = (navigator.language || 'ru').slice(0, 2).toLowerCase();
     void api<TwitchChannelInfo[]>(serverUrl, `/api/twitch/top?lang=${lang}`).then((r) => setTop(r.ok ? r.data || [] : []));
-  }, [status?.configured, recent, serverUrl]);
+  }, [status?.configured, recent, serverUrl, lang]);
 
   const recentCards = useMemo(
     () =>
@@ -92,30 +108,33 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
     [recent, live],
   );
 
-  const play = async (c: { login: string; name?: string }) => {
-    if (await playTwitch(c)) onWatch();
-  };
+  // stays on this page: what is on the TV shows in the bar below
+  const play = (c: { login: string; name?: string }) => void playTwitch(c);
 
   const submit = async () => {
     const s = q.trim();
     if (!s) return;
     const direct = extractTwitch(s);
     if (direct) {
-      const ok = await control({ type: 'PLAY_SOURCE', request: { source: 'twitch', url: s } });
-      if (ok) onWatch();
+      await control({ type: 'PLAY_SOURCE', request: { source: 'twitch', url: s } });
       return;
     }
     if (!status?.configured) {
-      // no search without the API: a name is a channel
+      // no search without the API: only an exact channel name can be opened
       const bare = extractTwitch(s, true);
-      if (bare?.channel) return play({ login: bare.channel });
-      toast('Введите имя канала латиницей или вставьте ссылку twitch.tv', 'warning');
+      if (bare?.channel) {
+        play({ login: bare.channel });
+        toast(`Открываем канал ${bare.channel} — если он не в эфире, ТВ так и скажет`, 'info');
+        return;
+      }
+      toast('Без поиска можно открыть только точное имя канала латиницей или ссылку twitch.tv', 'warning');
       return;
     }
     setSearching(true);
-    const r = await api<TwitchChannelInfo[]>(serverUrl, `/api/twitch/search?q=${encodeURIComponent(s)}`);
+    usePage.setState({ cat: null, catStreams: null });
+    const r = await api<SearchResult>(serverUrl, `/api/twitch/search?q=${encodeURIComponent(s)}`);
     setSearching(false);
-    if (r.ok) setFound(r.data || []);
+    if (r.ok && r.data && Array.isArray(r.data.live)) setFound(r.data);
     else toast(errorText(r.error || 'twitch_unavailable'), 'error');
   };
 
@@ -149,10 +168,49 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
         </button>
       </form>
 
-      {found && (
-        <TwitchSection title={found.length ? 'Найдено' : 'Ничего не нашлось'}>
-          <Grid items={found} playing={playing} onPlay={play} />
+      {cat ? (
+        <TwitchSection
+          title={
+            <button className="-ml-1 flex items-center gap-1 normal-case tracking-normal" onClick={() => usePage.setState({ cat: null, catStreams: null })}>
+              <ChevronLeft size={15} /> <span className="text-[13px] font-extrabold text-fg">{cat.name}</span> <span className="text-fg-dim">· в эфире</span>
+            </button>
+          }
+        >
+          {catStreams === null ? (
+            <div className="flex justify-center py-8 text-fg-muted">
+              <Spinner size={20} />
+            </div>
+          ) : catStreams.length ? (
+            <Grid items={catStreams} playing={playing} onPlay={play} />
+          ) : (
+            <p className="text-sm text-fg-dim">Сейчас никто не транслирует</p>
+          )}
         </TwitchSection>
+      ) : (
+        found && (
+          <>
+            {found.categories.length > 0 && (
+              <TwitchSection title="Категории">
+                <div className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-1">
+                  {found.categories.map((c) => (
+                    <button key={c.id} className="w-[5.5rem] shrink-0 text-left" onClick={() => void openCategory(c)}>
+                      <img src={c.image} alt="" loading="lazy" className="aspect-[3/4] w-full rounded-xl bg-ink-800 object-cover" />
+                      <span className="mt-1 line-clamp-2 block text-[11px] font-semibold leading-tight">{c.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </TwitchSection>
+            )}
+            <TwitchSection title={found.live.length ? 'Сейчас в эфире' : 'В эфире ничего не нашлось'}>
+              {found.live.length > 0 && <Grid items={found.live} playing={playing} onPlay={play} />}
+            </TwitchSection>
+            {found.offline.length > 0 && (
+              <TwitchSection title="Каналы не в эфире">
+                <Grid items={found.offline} playing={playing} onPlay={play} compact />
+              </TwitchSection>
+            )}
+          </>
+        )
       )}
 
       {recentCards.length > 0 && (
@@ -161,7 +219,7 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
         </TwitchSection>
       )}
 
-      {status?.configured && (
+      {status?.configured && !found && !cat && (
         <TwitchSection title="Популярное сейчас">
           {top === null ? (
             <div className="flex justify-center py-8 text-fg-muted">
@@ -184,14 +242,14 @@ export function TwitchPage({ onWatch }: { onWatch: () => void }) {
           Каналы по имени и ссылки работают. Поиск и популярные трансляции появятся, когда администратор сервера подключит Twitch.
         </p>
       ))}
-      {!recentCards.length && !found && !status?.configured && (
+      {!recentCards.length && !found && !cat && !status?.configured && (
         <p className="text-center text-[11px] leading-relaxed text-fg-dim">Совет: в приложении Twitch нажмите «Поделиться» → TVBox — трансляция сразу откроется на телевизоре.</p>
       )}
     </div>
   );
 }
 
-function TwitchSection({ title, children }: { title: string; children: React.ReactNode }) {
+function TwitchSection({ title, children }: { title: React.ReactNode; children: React.ReactNode }) {
   return (
     <section>
       <h3 className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-fg-dim">{title}</h3>

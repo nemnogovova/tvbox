@@ -26,7 +26,8 @@ export function lanAddress(nics: Nic[]): string | null {
 }
 
 export function systemNics(): Nic[] {
-  const out: Nic[] = [];
+  // a fixed address (tests, or a PC with an unusual network setup)
+  const out: Nic[] = process.env.TVBOX_LAN_IP ? [{ name: 'Wi-Fi', address: process.env.TVBOX_LAN_IP }] : [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) {
     for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address });
   }

@@ -63,7 +63,7 @@ export interface AccountSummary {
 // Player
 // ---------------------------------------------------------------------------
 
-export type PlayerSource = 'none' | 'youtube' | 'local' | 'torrent' | 'url' | 'webrtc' | 'music' | 'iptv' | 'twitch';
+export type PlayerSource = 'none' | 'youtube' | 'local' | 'torrent' | 'url' | 'webrtc' | 'music' | 'iptv' | 'twitch' | 'android';
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 
 /** What the remote asks the TV to play. */
@@ -369,6 +369,13 @@ export const DEFAULT_IDLE_SETTINGS: IdleSettings = {
 // TV settings (editable from the remote by the owner)
 // ---------------------------------------------------------------------------
 
+export interface DirectInfo {
+  /** ws addresses of the TV in the home network, best first */
+  urls: string[];
+  ticket: string;
+  exp: number;
+}
+
 export interface TvSettings {
   tmdbApiKey: string;
   mediaDirs: string[];
@@ -392,6 +399,10 @@ export interface TvSettings {
   displayId?: number;
   /** Read-only: screens connected to the TV PC */
   displays?: DisplayInfo[];
+  /** Phones on the same Wi-Fi control the TV directly, not through the internet server */
+  lanDirect?: boolean;
+  /** Read-only: the direct link is listening (port), how many phones use it */
+  lanDirectInfo?: { port: number; clients: number; urls: string[] } | null;
   /** Read-only: 'local' — no internet server, the TV serves the remote to its home network */
   server?: { mode: 'cloud' | 'local'; url: string };
 }
@@ -767,4 +778,85 @@ export interface AndroidState {
 export interface AndroidApp {
   pkg: string;
   name: string;
+  /** data: URL — the app's icon (square) */
+  icon?: string;
+  /** data: URL — the app's TV banner (16:9), when it has one */
+  banner?: string;
+  /** made for TVs (opens with the remote's arrows) */
+  tv?: boolean;
+}
+
+/** What an Android app is playing (Spotify, Twitch…), from TVBox's helper inside Android */
+export interface AndroidMedia {
+  pkg: string;
+  app: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  state: 'playing' | 'paused' | 'loading' | 'stopped' | 'error';
+  position: number;
+  duration: number;
+  /** data: URL of the cover */
+  art?: string | null;
+  artUrl?: string;
+  canNext?: boolean;
+  canPrevious?: boolean;
+  canSeek?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// YouTube on the phone (official YouTube Data API through the server)
+// ---------------------------------------------------------------------------
+
+export interface YtVideo {
+  id: string;
+  title: string;
+  channelId: string;
+  channel: string;
+  publishedAt: string;
+  thumb: string;
+  /** seconds (0 — live / unknown) */
+  duration: number;
+  views?: number;
+  likes?: number;
+  comments?: number;
+  live?: boolean;
+  description?: string;
+}
+
+export interface YtChannel {
+  id: string;
+  title: string;
+  avatar?: string;
+  subscribers?: number;
+}
+
+export interface YtPlaylist {
+  id: string;
+  title: string;
+  /** -1 — unknown (the "liked" list) */
+  count: number;
+  thumb?: string;
+}
+
+export interface YtComment {
+  id: string;
+  author: string;
+  avatar?: string;
+  text: string;
+  likes: number;
+  publishedAt: string;
+  replies: number;
+}
+
+export interface YtStatus {
+  /** the server has the Google Cloud project's keys */
+  configured: boolean;
+  /** this person's YouTube account is connected */
+  connected: boolean;
+  channel?: { title?: string; avatar?: string };
+  /** the server admin may set the keys from here */
+  canSetKeys: boolean;
+  /** the address to add to the Google Cloud project as an authorized redirect URI */
+  redirectUri: string;
 }

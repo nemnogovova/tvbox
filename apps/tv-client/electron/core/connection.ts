@@ -52,6 +52,14 @@ export class Connection extends EventEmitter {
     this.emit('status', this.status());
   }
 
+  /** The handler for a request (the direct Wi-Fi link answers with the same ones). */
+  handlerFor(event: string): Handler | undefined {
+    return this.handlers.get(event);
+  }
+
+  /** Also gets every TV → remotes event (phones connected straight over the Wi-Fi). */
+  mirror: ((event: string, data: unknown) => void) | null = null;
+
   /** Register a request handler; the result is sent back as the socket.io ack. */
   handle(event: string, handler: Handler): void {
     this.handlers.set(event, handler);
@@ -200,6 +208,7 @@ export class Connection extends EventEmitter {
   }
 
   emitEvent(event: string, data: unknown): void {
+    this.mirror?.(event, data);
     if (this.online) this.socket!.emit(event, data);
   }
 

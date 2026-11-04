@@ -58,6 +58,8 @@ interface Tracked {
   handled: Set<string>;
   /** windows seen in the previous poll (stretched only once they settle) */
   seen: Set<string>;
+  /** TVBox still covers the screen while the program gets ready (no desktop, no window jumping around) */
+  covered: boolean;
 }
 
 // Launchers and helpers that open their own windows when a game starts through them
@@ -367,6 +369,8 @@ export class AppLauncher extends EventEmitter {
       args = a.target;
     }
     this.state = { ...this.state, launching: { appId: id, name } };
+    // TVBox stays on top with its "starting…" screen until the program's window is ready
+    this.emit('cover', true);
     this.emit('launching', { name, icon: a.icon });
     this.publish(true);
     let pid = 0;
@@ -375,6 +379,7 @@ export class AppLauncher extends EventEmitter {
       else await launchWithoutHelper(a.kind, a.target, args, a.dir);
     } catch (e) {
       this.state = { ...this.state, launching: null };
+      this.emit('cover', false);
       this.emit('launch-failed', name);
       this.publish(true);
       return { ok: false, error: (e as Error).message || 'launch_failed' };
@@ -394,6 +399,7 @@ export class AppLauncher extends EventEmitter {
       before,
       handled: new Set(),
       seen: new Set(),
+      covered: true,
     });
     this.schedule(400);
     return { ok: true };
@@ -498,26 +504,39 @@ export class AppLauncher extends EventEmitter {
           t.windows.add(w.hwnd);
         }
         if (t.windows.size) {
-          if (!t.everHadWindow) {
-            t.everHadWindow = true;
-            // the program is on screen: get TVBox out of the way
-            this.hideTvbox();
-            void this.helper.focus(Array.from(t.windows)[0]);
-            if (this.state.launching?.appId === t.appId) {
-              this.state = { ...this.state, launching: null };
-              this.emit('launched', t.name);
-            }
-          }
+          t.everHadWindow = true;
           t.lastWindowAt = now;
         }
-        // make the program fill the screen once its window settled
-        if (t.fullscreen) {
-          for (const h of t.windows) {
-            if (t.handled.has(h) || !t.seen.has(h)) continue;
-            const w = raw.find((x) => x.hwnd === h);
-            if (!w || w.min) continue;
-            t.handled.add(h);
-            void this.helper.borderless(h);
+        // Make the program's main window fill the screen once it settled (seen in two polls in a row).
+        // Only while none of its stretched windows is open: a dialog over the game (an error, a
+        // settings box) keeps its own size instead of being blown up to the whole screen.
+        let ready: string | null = null;
+        const mainOpen = Array.from(t.handled).some((h) => t.windows.has(h));
+        for (const h of t.windows) {
+          if (t.handled.has(h) || !t.seen.has(h)) continue;
+          const w = raw.find((x) => x.hwnd === h);
+          if (!w || w.min) continue;
+          t.handled.add(h);
+          if (t.fullscreen && !mainOpen) await this.helper.borderless(h).catch(() => undefined);
+          ready ??= h;
+        }
+        // the window is in its final place behind TVBox's cover: now swap, without any animation
+        if (ready && t.covered) {
+          t.covered = false;
+          this.hideTvbox();
+          void this.helper.focus(ready);
+          if (this.state.launching?.appId === t.appId) {
+            this.state = { ...this.state, launching: null };
+            this.emit('launched', t.name);
+          }
+        }
+        // a program that only ever shows a minimized / tray window: don't keep the screen covered
+        if (t.covered && t.everHadWindow && now - t.startedAt > 20_000) {
+          t.covered = false;
+          this.emit('cover', false);
+          if (this.state.launching?.appId === t.appId) {
+            this.state = { ...this.state, launching: null };
+            this.emit('launched', t.name);
           }
         }
         t.seen = new Set(t.windows);
@@ -528,8 +547,10 @@ export class AppLauncher extends EventEmitter {
       const expired = this.tracked.filter((t) => !t.everHadWindow && now - t.startedAt > 150_000);
       if (expired.some((t) => this.state.launching?.appId === t.appId)) {
         this.state = { ...this.state, launching: null };
+        this.emit('cover', false);
         this.emit('launch-failed', expired[0].name);
       }
+      if ([...finished, ...expired].some((t) => t.covered)) this.emit('cover', false);
       if (finished.length || expired.length) {
         this.tracked = this.tracked.filter((t) => !finished.includes(t) && !expired.includes(t));
         const othersOnScreen = this.tracked.some((t) => t.windows.size > 0);

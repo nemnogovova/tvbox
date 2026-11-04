@@ -25,6 +25,11 @@ import {
   type PartyState,
   DEFAULT_SERVER_URL,
   type TwitchRecent,
+  type AndroidMedia,
+  type AndroidApp,
+  type AppEntry,
+  extractPlayPackage,
+  TV_BROADCAST_EVENTS,
 } from '@tvbox/shared';
 import { ConfigStore, dataDir } from './core/config';
 import { TvDatabase } from './core/db';
@@ -50,7 +55,8 @@ import { clampScale, describeDisplays, pickPlacement, windowBounds } from './cor
 import QRCode from 'qrcode';
 import { SystemMonitor } from './core/monitor';
 import { IptvService, iptvProxyRoute } from './core/iptv';
-import { LOCAL_SERVER, startLocalServer, type LocalServer } from './core/local-server';
+import { LOCAL_SERVER, lanAddress, startLocalServer, systemNics, type LocalServer } from './core/local-server';
+import { DirectServer } from './core/direct';
 import { AndroidManager, WINDOW_TITLE as ANDROID_WINDOW, defaultRoot as androidRoot } from './core/android';
 import type { IptvPlaylist } from '@tvbox/shared';
 import type { CastState, RendererReport, TvUi } from '../src/bridge';
@@ -123,6 +129,24 @@ async function main(): Promise<void> {
   };
   const conn = new Connection(config, () => (config.value.serverUrl === LOCAL_SERVER ? localServer?.url ?? null : config.value.serverUrl));
   const startConnection = () => void ensureLocal().then(() => conn.start());
+  // Local-first (#17): phones on the same Wi-Fi talk to this TV directly; the internet server only
+  // vouches for who they are. In local mode the whole server is here already.
+  const direct = new DirectServer((e) => conn.handlerFor(e), (m) => console.log(m));
+  const BROADCAST = new Set<string>(TV_BROADCAST_EVENTS);
+  conn.mirror = (e, d) => BROADCAST.has(e) && direct.broadcast(e, d);
+  const directUrls = () => {
+    const ip = lanAddress(systemNics());
+    return ip && direct.port ? [`http://${ip}:${direct.port}`] : [];
+  };
+  const offerDirect = () => conn.emitEvent(Events.DIRECT_OFFER, direct.running ? { urls: directUrls(), key: direct.key } : { urls: [] });
+  const applyDirect = async () => {
+    const want = !!config.value.lanDirect && config.value.serverUrl !== LOCAL_SERVER;
+    if (want && !direct.running) await direct.start().catch((e) => console.error('[tv] direct link', e));
+    else if (!want && direct.running) await direct.stop();
+    offerDirect();
+  };
+  conn.on('online', offerDirect);
+  void applyDirect();
   const youtube = new YouTubeController(() => win, db);
   youtube.setSponsorMode(config.value.sponsorSkip || 'button');
   /** Where TVBox is shown: the main screen (appliance) or the TV next to the monitor (second screen). */
@@ -205,20 +229,50 @@ async function main(): Promise<void> {
     return b.length >= 8 ? b.readBigUInt64LE(0).toString() : b.readUInt32LE(0).toString();
   };
   let wasFullscreen = placement().fullscreen;
+  /**
+   * TVBox back in front, over anything — an error box, a program that grabbed the foreground.
+   * Windows only lets the foreground window hand the focus over, so TVBox becomes topmost for a
+   * moment (that always wins), takes the focus, then is an ordinary window again.
+   */
+  let topmostTimer: NodeJS.Timeout | null = null;
   const showTvbox = () => {
     if (!win || win.isDestroyed()) return;
+    if (topmostTimer) clearTimeout(topmostTimer);
+    win.setAlwaysOnTop(true, 'screen-saver');
     if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
     if (wasFullscreen && !win.isFullScreen()) win.setFullScreen(true);
-    win.show();
+    win.moveTop();
     win.focus();
+    win.webContents.focus();
+    topmostTimer = setTimeout(() => {
+      topmostTimer = null;
+      if (win && !win.isDestroyed() && !covering) win.setAlwaysOnTop(false);
+    }, 1200);
   };
+  /** while a program starts, TVBox's "starting…" screen stays over everything */
+  let covering = false;
   const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps);
+  apps.on('cover', (on: boolean) => {
+    if (!win || win.isDestroyed()) return;
+    covering = on;
+    if (on) {
+      if (player.isPlaying) void player.control({ type: 'PAUSE' });
+      win.setAlwaysOnTop(true, 'screen-saver');
+    } else {
+      win.setAlwaysOnTop(false);
+      send('tv:launching', null);
+    }
+  });
   apps.on('hide-tvbox', () => {
-    if (!win || win.isDestroyed() || win.isMinimized()) return;
-    // a program goes full screen on the TV: pause what TVBox was playing and step aside
+    if (!win || win.isDestroyed() || !win.isVisible()) return;
+    // a program is ready full screen on the TV: pause what TVBox was playing and step aside —
+    // hidden at once, without the minimize animation (no flash of the desktop)
     if (player.isPlaying) void player.control({ type: 'PAUSE' });
-    wasFullscreen = win.isFullScreen();
-    win.minimize();
+    covering = false;
+    win.setAlwaysOnTop(false);
+    wasFullscreen = win.isFullScreen() || wasFullscreen;
+    win.hide();
   });
   // ------------------------------------------------------------------ Android (Google TV in the emulator)
   const androidWindow = async () => (await desktop.windows().catch(() => [])).find((w) => w.title === ANDROID_WINDOW);
@@ -236,7 +290,10 @@ async function main(): Promise<void> {
       return true;
     },
     showTvbox: () => void apps.focus('tvbox'),
+    helperApk: app.isPackaged ? path.join(process.resourcesPath, 'android', 'tvbox-helper.apk') : path.join(__dirname, '..', 'resources', 'tvbox-helper.apk'),
   });
+  // what Android apps play is TVBox's "now playing" (the remote's buttons drive it)
+  android.on('media', (m: AndroidMedia | null) => player.setExternal(m ? { media: m, control: (a, sec) => void android.mediaControl(a, sec) } : null));
   android.on('state', (st) => conn.emitEvent(Events.ANDROID_STATE, st));
   // letters adb can not type (Cyrillic…): the PC clipboard, and scrcpy pastes it into Android
   android.on('paste', async (text: string) => {
@@ -583,6 +640,7 @@ async function main(): Promise<void> {
     version: app.getVersion(),
     displays: describeDisplays(screen.getAllDisplays(), screen.getPrimaryDisplay().id),
     server: config.value.serverUrl === LOCAL_SERVER ? { mode: 'local', url: localServer?.publicUrl || '' } : { mode: 'cloud', url: config.value.serverUrl },
+    lanDirectInfo: direct.running ? { port: direct.port, clients: direct.clients, urls: directUrls() } : null,
   });
   // the owner moves the TV between the internet server and "home network only": it shows a new QR
   conn.handle(Events.TV_SERVER_SET, (p) => {
@@ -594,6 +652,7 @@ async function main(): Promise<void> {
     setTimeout(() => {
       config.update({ serverUrl: next, token: '' });
       startConnection();
+      void applyDirect();
     }, 400);
     return ok();
   });
@@ -615,6 +674,7 @@ async function main(): Promise<void> {
     if (p.uiScale !== undefined) patch.uiScale = clampScale(p.uiScale);
     if (p.displayMode === 'appliance' || p.displayMode === 'screen') patch.displayMode = p.displayMode as DisplayMode;
     if (typeof p.displayId === 'number' && isFinite(p.displayId)) patch.displayId = p.displayId;
+    if (typeof p.lanDirect === 'boolean') patch.lanDirect = p.lanDirect;
     const before = config.settings();
     config.update(patch);
     if (patch.sponsorSkip) youtube.setSponsorMode(patch.sponsorSkip);
@@ -622,6 +682,7 @@ async function main(): Promise<void> {
     if (patch.displayMode !== undefined || patch.displayId !== undefined) placeWindow();
     tmdb.configure(config.value.tmdbApiKey, config.value.language);
     if (patch.autostart !== undefined) applyAutostart();
+    if (patch.lanDirect !== undefined) await applyDirect();
     if (patch.mediaDirs || patch.downloadDir) void library.scan();
     if ((patch.tmdbApiKey !== undefined && patch.tmdbApiKey !== before.tmdbApiKey) || (patch.language && patch.language !== before.language)) {
       library.retryTmdb();
@@ -665,11 +726,36 @@ async function main(): Promise<void> {
 
   // ---- app launcher
   const fail0 = (e: unknown): Ack<never> => ({ ok: false, error: (e as Error).message || 'error' });
+  /** Android apps sit on the same shelf as the PC's programs */
+  const androidEntries = async (includeHidden: boolean): Promise<AppEntry[]> => {
+    if (!android.installed) return [];
+    const hidden = new Set(db.getJson<string[]>('android:hidden') || []);
+    const list = await android.apps().catch(() => [] as AndroidApp[]);
+    return list
+      .map((a): AppEntry => ({ id: `android:${a.pkg}`, name: a.name, kind: 'android', target: a.pkg, icon: a.icon || a.banner, fullscreen: true, hidden: hidden.has(a.pkg) || undefined }))
+      .filter((a) => includeHidden || !a.hidden);
+  };
   conn.handle(Events.APPS_LIST, async (p) => {
-    if (!apps.available) return { ok: false, error: 'not_supported' };
-    return ok(await apps.list({ refresh: !!p.refresh, includeHidden: !!p.includeHidden }));
+    const [pc, droid] = await Promise.all([apps.available ? apps.list({ refresh: !!p.refresh, includeHidden: !!p.includeHidden }) : Promise.resolve([] as AppEntry[]), androidEntries(!!p.includeHidden)]);
+    if (!apps.available && !droid.length) return { ok: false, error: 'not_supported' };
+    return ok([...droid, ...pc]);
   });
-  conn.handle(Events.APPS_LAUNCH, (p) => apps.launch(String(p.id || '')));
+  conn.handle(Events.APPS_LAUNCH, (p) => {
+    const id = String(p.id || '');
+    if (id.startsWith('android:')) return android.open({ pkg: id.slice(8) });
+    return apps.launch(id);
+  });
+  conn.handle(Events.ANDROID_PLAY_INSTALL, async (p) => {
+    const pkg = typeof p.pkg === 'string' ? p.pkg : extractPlayPackage(String(p.url || ''));
+    if (!pkg) return { ok: false, error: 'bad_package' };
+    if (!android.installed) return { ok: false, error: 'android_not_installed' };
+    // takes a while (download + install): answer now, tell everyone when it is done
+    void android.playInstall(pkg).then((r) => {
+      if (r.ok) toast(r.already ? 'Приложение уже установлено — открыто на ТВ' : 'Приложение установлено — оно в «Играх и приложениях»', 'info');
+      else toast(`Не удалось установить: ${r.error}`, 'warning');
+    });
+    return ok();
+  });
   conn.handle(Events.APPS_CLOSE, (p) =>
     apps.close({ hwnd: p.hwnd ? String(p.hwnd) : undefined, appId: p.appId ? String(p.appId) : undefined, force: !!p.force }),
   );
@@ -682,12 +768,29 @@ async function main(): Promise<void> {
       return fail0(e);
     }
   });
-  conn.handle(Events.APPS_UPDATE, (p) => {
-    const r = apps.update(String(p.id || ''), (p.patch || {}) as Record<string, unknown>);
+  const hideAndroidApp = (pkg: string, hidden: boolean) => {
+    const set = new Set(db.getJson<string[]>('android:hidden') || []);
+    if (hidden) set.add(pkg);
+    else set.delete(pkg);
+    db.setJson('android:hidden', [...set]);
+  };
+  conn.handle(Events.APPS_UPDATE, async (p) => {
+    const id = String(p.id || '');
+    if (id.startsWith('android:')) {
+      const patch = (p.patch || {}) as { hidden?: boolean };
+      if (typeof patch.hidden === 'boolean') hideAndroidApp(id.slice(8), patch.hidden);
+      return ok((await androidEntries(true)).find((a) => a.id === id));
+    }
+    const r = apps.update(id, (p.patch || {}) as Record<string, unknown>);
     return r ? ok(r) : { ok: false, error: 'not_found' };
   });
   conn.handle(Events.APPS_REMOVE, (p) => {
-    apps.remove(String(p.id || ''));
+    const id = String(p.id || '');
+    if (id.startsWith('android:')) {
+      hideAndroidApp(id.slice(8), true);
+      return ok();
+    }
+    apps.remove(id);
     return ok();
   });
   // touchpad & keyboard from the remote (no acks, high frequency)
@@ -896,7 +999,11 @@ async function main(): Promise<void> {
 
   // ------------------------------------------------------------------ renderer IPC
   ipcMain.handle('tv:status', () => conn.status());
-  ipcMain.on('tv:launch-cancel', () => send('tv:launching', null));
+  ipcMain.on('tv:launch-cancel', () => {
+    covering = false;
+    win?.setAlwaysOnTop(false);
+    send('tv:launching', null);
+  });
   ipcMain.handle('tv:catalog', () => library.list());
   ipcMain.handle('tv:idle', () => getIdle());
   ipcMain.handle('tv:ice', () => conn.iceServers());
@@ -1066,6 +1173,7 @@ async function main(): Promise<void> {
     conn.stop();
     android.dispose();
     void localServer?.close();
+    void direct.stop();
     cursor.stop();
     monitor.dispose();
     iptv.dispose();

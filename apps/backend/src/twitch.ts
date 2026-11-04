@@ -12,6 +12,19 @@ export interface TwitchKeys {
 
 type FetchFn = typeof fetch;
 
+export interface TwitchSearchResult {
+  live: TwitchChannelInfo[];
+  offline: TwitchChannelInfo[];
+  categories: { id: string; name: string; image: string }[];
+}
+
+/** 2 — the streamer's name starts with the query, 1 — contains it, 0 — matched by the stream title */
+function nameMatch(c: TwitchChannelInfo, q: string): number {
+  const n = `${c.login} ${c.name}`.toLowerCase();
+  const x = q.toLowerCase();
+  return c.login.startsWith(x) || c.name.toLowerCase().startsWith(x) ? 2 : n.includes(x) ? 1 : 0;
+}
+
 const HELIX = 'https://api.twitch.tv/helix';
 const TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 const CACHE_MS = 60_000;
@@ -74,33 +87,42 @@ export class TwitchApi {
     return data;
   }
 
-  /** Channels by name; live ones first. */
-  async search(query: string): Promise<TwitchChannelInfo[]> {
+  /**
+   * Search as people mean it: what is live right now (by streamer name and stream title), the
+   * categories (games) with that name, and only then the channels that are offline.
+   */
+  async search(query: string): Promise<TwitchSearchResult> {
     const q = query.trim().slice(0, 80);
-    if (!q) return [];
-    const r = await this.helix<{ data: HelixSearchChannel[] }>(`/search/channels?first=20&query=${encodeURIComponent(q)}`);
-    const list = r.data.map(
-      (c): TwitchChannelInfo => ({
-        login: c.broadcaster_login,
-        name: c.display_name || c.broadcaster_login,
-        live: !!c.is_live,
-        title: c.is_live ? c.title : undefined,
-        game: c.is_live ? c.game_name : undefined,
-        avatar: c.thumbnail_url,
-        image: c.thumbnail_url,
-      }),
-    );
-    // live viewers / previews for the live ones
-    const live = list.filter((c) => c.live).map((c) => c.login);
-    if (live.length) {
-      const streams = await this.streams(live).catch(() => [] as TwitchChannelInfo[]);
-      const byLogin = new Map(streams.map((s) => [s.login, s]));
-      for (const c of list) {
-        const s = byLogin.get(c.login);
-        if (s) Object.assign(c, { viewers: s.viewers, image: s.image, title: s.title, game: s.game });
-      }
-    }
-    return list.sort((a, b) => Number(b.live) - Number(a.live) || (b.viewers || 0) - (a.viewers || 0));
+    if (!q) return { live: [], offline: [], categories: [] };
+    const enc = encodeURIComponent(q);
+    const [liveCh, anyCh, cats] = await Promise.all([
+      this.helix<{ data: HelixSearchChannel[] }>(`/search/channels?first=40&live_only=true&query=${enc}`).then((r) => r.data),
+      this.helix<{ data: HelixSearchChannel[] }>(`/search/channels?first=15&query=${enc}`).then((r) => r.data),
+      this.helix<{ data: HelixCategory[] }>(`/search/categories?first=8&query=${enc}`)
+        .then((r) => r.data)
+        .catch(() => [] as HelixCategory[]),
+    ]);
+    // real streams of the live channels: viewers, preview, title (search results lag behind)
+    const liveLogins = [...new Set(liveCh.filter((c) => c.is_live).map((c) => c.broadcaster_login))].slice(0, 100);
+    const streams = liveLogins.length ? await this.streams(liveLogins).catch(() => [] as TwitchChannelInfo[]) : [];
+    const live = streams.sort((a, b) => nameMatch(b, q) - nameMatch(a, q) || (b.viewers || 0) - (a.viewers || 0));
+    const liveSet = new Set(live.map((c) => c.login));
+    const offline = anyCh
+      .filter((c) => !liveSet.has(c.broadcaster_login) && !c.is_live)
+      .map((c): TwitchChannelInfo => ({ login: c.broadcaster_login, name: c.display_name || c.broadcaster_login, live: false, avatar: c.thumbnail_url, image: c.thumbnail_url }))
+      .slice(0, 9);
+    const categories = cats.map((c) => ({ id: c.id, name: c.name, image: c.box_art_url.replace('52x72', '285x380').replace('{width}', '285').replace('{height}', '380') }));
+    return { live, offline, categories };
+  }
+
+  /** Live streams in a category (game), the most watched first. */
+  async category(gameId: string, language?: string): Promise<TwitchChannelInfo[]> {
+    if (!/^\d{1,20}$/.test(gameId)) return [];
+    const lang = language && /^[a-z]{2}$/.test(language) ? `&language=${language}` : '';
+    const r = await this.helix<{ data: HelixStream[] }>(`/streams?first=40&game_id=${gameId}${lang}`);
+    // nothing in this language: the whole world
+    if (!r.data.length && lang) return this.category(gameId);
+    return r.data.map(streamInfo);
   }
 
   /** The most watched live streams, in a language when given (ru, en…). */
@@ -138,6 +160,11 @@ interface HelixSearchChannel {
   title: string;
   game_name: string;
   thumbnail_url: string;
+}
+interface HelixCategory {
+  id: string;
+  name: string;
+  box_art_url: string;
 }
 interface HelixStream {
   user_login: string;

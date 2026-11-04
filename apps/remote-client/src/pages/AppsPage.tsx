@@ -22,13 +22,14 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { Events, type AppEntry, type AppWindow as AppWin, type FsEntry, type FsListResult } from '@tvbox/shared';
+import { Events, extractPlayPackage, type AndroidState, type AppEntry, type AppWindow as AppWin, type FsEntry, type FsListResult } from '@tvbox/shared';
+import { useNav } from '../store/nav';
 import { act, errorText, isOwner, request, toast, useStore } from '../store/store';
 import { Empty, Sheet, Spinner, Toggle, cx } from '../components/ui';
 import { Touchpad } from '../components/Touchpad';
 import { DPad } from '../components/DPad';
 
-const KIND_LABEL: Record<AppEntry['kind'], string> = { desktop: 'Программа', store: 'Microsoft Store', steam: 'Steam', custom: 'Добавлена вручную' };
+const KIND_LABEL: Record<AppEntry['kind'], string> = { desktop: 'Программа', store: 'Microsoft Store', steam: 'Steam', custom: 'Добавлена вручную', android: 'Из Google Play' };
 
 export function AppsPage() {
   const owner = useStore(isOwner);
@@ -43,6 +44,7 @@ export function AppsPage() {
   const [adding, setAdding] = useState(false);
   const [touchpad, setTouchpad] = useState(false);
   const [starting, setStarting] = useState<string | null>(null);
+  const [play, setPlay] = useState(false);
 
   const load = async (refresh = false) => {
     setLoading(true);
@@ -55,7 +57,10 @@ export function AppsPage() {
   };
 
   useEffect(() => {
-    if (tvOnline) void load();
+    if (!tvOnline) return;
+    void load();
+    // is Google Play set up on this TV (the Play tile)
+    void request<AndroidState>(Events.ANDROID_GET, undefined, 40000).then((r) => r.ok && r.data && useStore.setState({ android: r.data }));
   }, [tvOnline]);
 
   const launching = state?.launching?.appId;
@@ -119,6 +124,7 @@ export function AppsPage() {
       {apps && (
         <>
           <div className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6">
+            <PlayTile onOpen={() => setPlay(true)} />
             {owner && (
               <button onClick={() => setAdding(true)} className="group flex flex-col items-center gap-2 rounded-3xl p-2 text-center transition active:scale-95">
                 <span className="flex aspect-square w-full max-w-[84px] items-center justify-center rounded-[22px] border-2 border-dashed border-white/10 text-fg-dim transition group-hover:border-ember/50 group-hover:text-ember">
@@ -173,7 +179,85 @@ export function AppsPage() {
         }}
       />
       <Touchpad open={touchpad} onClose={() => setTouchpad(false)} />
+      <PlaySheet open={play} onClose={() => setPlay(false)} onInstalled={() => void load(true)} />
     </div>
+  );
+}
+
+/**
+ * Google Play on TVBox's shelf. With Android set up: search and install from the phone (the store
+ * opens on the TV, TVBox presses "Install"). Without it: the way to set it up.
+ */
+function PlayTile({ onOpen }: { onOpen: () => void }) {
+  const android = useStore((s) => s.android);
+  const go = useNav((s) => s.go);
+  const ready = !!android && ['installed', 'starting', 'running'].includes(android.phase);
+  if (android?.phase === 'unsupported') return null;
+  return (
+    <button onClick={ready ? onOpen : () => go('more', 'android')} className="group flex flex-col items-center gap-2 rounded-3xl p-2 text-center transition active:scale-95">
+      <span className="flex aspect-square w-full max-w-[84px] items-center justify-center rounded-[22px] border border-white/[0.07] bg-[radial-gradient(120%_120%_at_30%_20%,#1f3a2c,#0f1a14)] shadow-card">
+        <PlayStoreGlyph />
+      </span>
+      <span className="text-xs font-semibold text-fg-muted">{ready ? 'Google Play' : android?.phase === 'installing' ? `Play · ${Math.round((android.progress || 0) * 100)}%` : 'Добавить Google Play'}</span>
+    </button>
+  );
+}
+
+function PlayStoreGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-9 w-9">
+      <path d="M4.2 2.6 13.6 12l-9.4 9.4c-.4-.2-.7-.7-.7-1.3V3.9c0-.6.3-1.1.7-1.3Z" fill="#3ddc84" />
+      <path d="m16.8 8.8-3.2 3.2 3.2 3.2 3.6-2c.9-.5.9-1.9 0-2.4l-3.6-2Z" fill="#ffd400" />
+      <path d="M4.2 2.6 13.6 12l3.2-3.2L6 2.7c-.6-.4-1.3-.4-1.8-.1Z" fill="#00c3ff" />
+      <path d="M4.2 21.4c.5.3 1.2.3 1.8-.1l10.8-6.1-3.2-3.2-9.4 9.4Z" fill="#ff3d5a" />
+    </svg>
+  );
+}
+
+function PlaySheet({ open, onClose, onInstalled }: { open: boolean; onClose: () => void; onInstalled: () => void }) {
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const pkg = extractPlayPackage(q);
+  const go = async () => {
+    const s = q.trim();
+    if (!s) return;
+    setBusy(true);
+    if (pkg) {
+      const r = await act(Events.ANDROID_PLAY_INSTALL, { pkg }, 'Устанавливаем на ТВ — это займёт минуту');
+      if (r.ok) setTimeout(onInstalled, 60_000);
+    } else await act(Events.ANDROID_OPEN, { search: s }, 'Результаты — на экране ТВ, выбирайте стрелками');
+    setBusy(false);
+    setQ('');
+    onClose();
+  };
+  return (
+    <Sheet open={open} onClose={onClose} title="Google Play">
+      <p className="mb-3 text-sm leading-relaxed text-fg-muted">Найдите приложение — магазин откроется на телевизоре. Или вставьте ссылку на приложение из Google Play с телефона: TVBox установит его сам.</p>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void go();
+        }}
+      >
+        <input className="field min-w-0 flex-1" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Spotify, Кинопоиск или ссылка" autoFocus />
+        <button className="btn-primary px-4" disabled={busy || !q.trim()}>
+          {busy ? <Spinner size={16} /> : pkg ? 'Установить' : 'Найти'}
+        </button>
+      </form>
+      <div className="mt-4 flex flex-wrap gap-2">
+        {[
+          ['Spotify', 'com.spotify.tv.android'],
+          ['Twitch', ''],
+          ['Кинопоиск', ''],
+          ['YouTube Music', ''],
+        ].map(([n]) => (
+          <button key={n} className="rounded-full bg-ink-800 px-3.5 py-1.5 text-sm font-semibold hover:bg-ink-750" onClick={() => setQ(n)}>
+            {n}
+          </button>
+        ))}
+      </div>
+    </Sheet>
   );
 }
 
@@ -374,7 +458,7 @@ function AppSheet({
           <div className="label mb-2">Название</div>
           <input className="field" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== app.name && onPatch(app, { name })} />
         </div>
-        {app.kind !== 'store' && app.kind !== 'steam' && (
+        {app.kind !== 'store' && app.kind !== 'steam' && app.kind !== 'android' && (
           <div>
             <div className="label mb-2">Параметры запуска</div>
             <input

@@ -38,7 +38,7 @@ export function extractYouTubeStart(input: string): number | undefined {
   return (h ? +h * 3600 : 0) + (mi ? +mi * 60 : 0) + (se ? +se : 0);
 }
 
-export type LinkKindGuess = 'youtube' | 'twitch' | 'magnet' | 'media-url' | 'unknown';
+export type LinkKindGuess = 'youtube' | 'twitch' | 'play' | 'magnet' | 'media-url' | 'unknown';
 
 /** Classify a pasted string: YouTube link, magnet, direct media URL. */
 /** twitch.tv pages that are not channels */
@@ -65,12 +65,20 @@ export function extractTwitch(input: string, bare = false): { channel?: string; 
   return { channel: name };
 }
 
+/** Package name from a Google Play link (play.google.com/store/apps/details?id=… / market://details?id=…). */
+export function extractPlayPackage(input: string): string | null {
+  const s = (input || '').trim();
+  const m = /^(?:https?:\/\/play\.google\.com\/store\/apps\/details|market:\/\/details)\?(?:[^#]*&)?id=([a-zA-Z][\w]*(?:\.[a-zA-Z_][\w]*)+)/.exec(s);
+  return m ? m[1] : null;
+}
+
 export function classifyLink(input: string): LinkKindGuess {
   const s = (input || '').trim();
   if (!s) return 'unknown';
   if (/^magnet:\?/i.test(s)) return 'magnet';
   if (/^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(s)) return 'youtube';
   if (extractTwitch(s)) return 'twitch';
+  if (extractPlayPackage(s)) return 'play';
   if (/^https?:\/\/\S+\.(mp4|m4v|webm|mkv|mov|mp3|m3u8|ogg|flac|wav|jpg|jpeg|png|gif|webp)(\?\S*)?$/i.test(s)) return 'media-url';
   return 'unknown';
 }

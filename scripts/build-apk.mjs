@@ -100,19 +100,32 @@ fs.copyFileSync(path.join(native, 'strings.xml'), path.join(android, 'app', 'src
 fs.mkdirSync(path.join(android, 'app', 'src', 'main', 'res', 'xml'), { recursive: true });
 fs.copyFileSync(path.join(native, 'shortcuts.xml'), path.join(android, 'app', 'src', 'main', 'res', 'xml', 'shortcuts.xml'));
 
-// App icon (legacy PNG icons; Android scales them per density)
+// App icon. Android 8+: an adaptive icon — a full-bleed dark tile and the cube on top, so the launcher
+// masks it to its own shape (circle, squircle) instead of shrinking a square picture inside a white plate.
+// Older Android: the rounded tile as a plain picture. Drawn by scripts/icon/make-icons.mjs.
 const res = path.join(android, 'app', 'src', 'main', 'res');
-const icon = path.join(rc, 'public', 'icons', 'icon-192.png');
+const iconDir = path.join(native, 'icon');
 for (const d of fs.readdirSync(res)) {
   if (!d.startsWith('mipmap-')) continue;
   if (d.includes('anydpi')) {
     fs.rmSync(path.join(res, d), { recursive: true, force: true });
     continue;
   }
-  for (const f of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
-    fs.copyFileSync(icon, path.join(res, d, f));
-  }
+  for (const f of ['ic_launcher.png', 'ic_launcher_round.png']) fs.copyFileSync(path.join(iconDir, 'ic_launcher_legacy.png'), path.join(res, d, f));
+  fs.rmSync(path.join(res, d, 'ic_launcher_foreground.png'), { force: true });
 }
+// 432 px = 108 dp at xxxhdpi; Android scales it for the other densities
+fs.copyFileSync(path.join(iconDir, 'ic_launcher_foreground.png'), path.join(res, 'mipmap-xxxhdpi', 'tvbox_icon_fg.png'));
+fs.copyFileSync(path.join(iconDir, 'ic_launcher_background.png'), path.join(res, 'mipmap-xxxhdpi', 'tvbox_icon_bg.png'));
+fs.mkdirSync(path.join(res, 'mipmap-anydpi-v26'), { recursive: true });
+const adaptive = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/tvbox_icon_bg" />
+    <foreground android:drawable="@mipmap/tvbox_icon_fg" />
+    <monochrome android:drawable="@mipmap/tvbox_icon_fg" />
+</adaptive-icon>
+`;
+for (const f of ['ic_launcher.xml', 'ic_launcher_round.xml']) fs.writeFileSync(path.join(res, 'mipmap-anydpi-v26', f), adaptive);
 
 // ---------------------------------------------------------------- gradle patches: version + androidx.media
 const version = JSON.parse(fs.readFileSync(path.join(rc, 'package.json'), 'utf-8')).version;

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AndroidApp, AndroidHardware, AndroidState, NavKey } from '@tvbox/shared';
+import type { AndroidApp, AndroidHardware, AndroidMedia, AndroidState, NavKey } from '@tvbox/shared';
 
 /**
  * Android with Google Play on the TV PC: Google TV (Android 14) in Google's official emulator,
@@ -23,6 +23,10 @@ const IMAGE_PATH = `system-images;android-${IMAGE.api};${IMAGE.tag};${IMAGE.abi}
 /** scrcpy (Apache-2.0, Genymobile): Android's screen in a full-screen window; ships its own adb */
 export const SCRCPY = { version: '3.1', url: 'https://github.com/Genymobile/scrcpy/releases/download/v3.1/scrcpy-win64-v3.1.zip', dir: 'scrcpy-win64-v3.1' };
 const PORT = 5584;
+/** TVBox's helper inside Android (apps/android-helper): apps with icons, what is playing, its controls */
+export const HELPER = { pkg: 'com.nemnogovova.tvbox.helper', version: 1, port: 8790, service: 'com.nemnogovova.tvbox.helper/com.nemnogovova.tvbox.helper.MediaListener' };
+/** Google TV's own home screen: when it comes up, the person has left their app — TVBox takes over */
+export const LAUNCHERS = /^(com\.google\.android\.apps\.tv\.launcherx|com\.google\.android\.tvlauncher|com\.android\.tv\.launcher|com\.google\.android\.leanbacklauncher)$/;
 const SERIAL = `emulator-${PORT}`;
 export const WINDOW_TITLE = 'TVBox Android';
 
@@ -154,6 +158,12 @@ export function adbText(s: string): string {
     .replace(/ /g, '%s');
 }
 
+/** `dumpsys activity activities` → the package of the resumed activity */
+export function parseResumed(out: string): string | null {
+  const m = /(?:mResumedActivity|topResumedActivity|ResumedActivity)[:=]\s*ActivityRecord\{[^ ]+ [^ ]+ ([a-zA-Z][\w.]*)\//.exec(out);
+  return m ? m[1] : null;
+}
+
 const KNOWN_APPS: Record<string, string> = {
   'com.android.vending': 'Google Play',
   'com.google.android.youtube.tv': 'YouTube',
@@ -211,6 +221,8 @@ interface Deps {
   showWindow: () => Promise<boolean>;
   showTvbox: () => void;
   log?: (msg: string) => void;
+  /** the helper APK shipped with TVBox (resources/android/tvbox-helper.apk) */
+  helperApk?: string;
 }
 
 export function defaultRoot(): string {
@@ -228,6 +240,14 @@ export class AndroidManager extends EventEmitter {
   private readonly sdk: string;
   private readonly home: string;
   private readonly avdHome: string;
+  private helperPort = 0;
+  private helperReady: Promise<boolean> | null = null;
+  private mediaTimer: NodeJS.Timeout | null = null;
+  private frontTimer: NodeJS.Timeout | null = null;
+  private mediaJson = 'null';
+  /** what an Android app plays right now (null — nothing) */
+  media: AndroidMedia | null = null;
+  private openedAt = 0;
 
   constructor(private readonly d: Deps) {
     super();
@@ -268,7 +288,17 @@ export class AndroidManager extends EventEmitter {
     return process.platform === 'win32' ? path.join(this.d.root, 'tools', SCRCPY.dir, 'scrcpy.exe') : 'scrcpy';
   }
 
+  /**
+   * The emulator treats an SDK folder as valid only when it has `platform-tools` and `platforms`
+   * (it then resolves the AVD's system image against it). We ship neither — adb comes with scrcpy —
+   * so the empty folders are created: without them it fails with "Broken AVD system path".
+   */
+  private ensureSdkMarkers(): void {
+    for (const d of ['platform-tools', 'platforms']) fs.mkdirSync(path.join(this.sdk, d), { recursive: true });
+  }
+
   private env(): NodeJS.ProcessEnv {
+    this.ensureSdkMarkers();
     return {
       ...process.env,
       ANDROID_SDK_ROOT: this.sdk,
@@ -412,6 +442,7 @@ export class AndroidManager extends EventEmitter {
   private writeAvd(hw: AndroidHardware): void {
     fs.mkdirSync(path.join(this.avdHome, 'tvbox.avd'), { recursive: true });
     fs.mkdirSync(this.home, { recursive: true });
+    this.ensureSdkMarkers();
     const res = avdResources(hw.ramGb, hw.cores);
     const sysdir = `system-images/android-${IMAGE.api}/${IMAGE.tag}/${IMAGE.abi}/`;
     fs.writeFileSync(path.join(this.avdHome, 'tvbox.avd', 'config.ini'), avdConfig({ sysdir, ramMb: res.ramMb, cores: res.cores }));
@@ -483,15 +514,24 @@ export class AndroidManager extends EventEmitter {
   }
 
   /** Start Android (if needed) and show it full screen; optionally open an app / Play Store search. */
-  async open(opts: { pkg?: string; search?: string } = {}): Promise<{ ok: boolean; error?: string }> {
+  async open(opts: { pkg?: string; search?: string; details?: string } = {}): Promise<{ ok: boolean; error?: string }> {
     if (!this.installed) return { ok: false, error: 'android_not_installed' };
     try {
       await this.ensureRunning();
-      await this.ensureMirror();
+      // the app first, then the picture: the TV goes straight from TVBox into the app,
+      // never through Google TV's own home screen
+      const want = opts.pkg || (opts.search || opts.details ? 'com.android.vending' : null);
       if (opts.pkg) await this.adb(['shell', 'monkey', '-p', opts.pkg, '-c', 'android.intent.category.LEANBACK_LAUNCHER', '1']).catch(() => this.adb(['shell', 'monkey', '-p', opts.pkg!, '1']));
+      else if (opts.details) await this.adb(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `market://details?id=${opts.details}`]);
       else if (opts.search) await this.adb(['shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', `market://search?q=${encodeURIComponent(opts.search)}&c=apps`]);
+      if (want) {
+        for (let i = 0; i < 20 && (await this.resumed()) !== want; i++) await new Promise((r) => setTimeout(r, 250));
+      }
+      await this.ensureMirror();
+      this.openedAt = Date.now();
       const shown = await this.d.showWindow();
       this.publish({ onScreen: shown });
+      this.startFrontWatch();
       return { ok: true };
     } catch (e) {
       const msg = (e as Error).message || 'android_start_failed';
@@ -552,6 +592,8 @@ export class AndroidManager extends EventEmitter {
     await this.adb(['shell', 'settings', 'put', 'secure', 'screensaver_enabled', '0']).catch(() => undefined);
     this.publish({ phase: 'running', step: undefined });
     this.log('booted');
+    void this.ensureHelper();
+    this.startMediaWatch();
   }
 
   private async ensureMirror(): Promise<void> {
@@ -576,11 +618,22 @@ export class AndroidManager extends EventEmitter {
 
   /** Back to TVBox; Android keeps running in the background (apps keep playing music). */
   hide(): void {
+    if (this.frontTimer) clearTimeout(this.frontTimer);
+    this.frontTimer = null;
     this.d.showTvbox();
     this.publish({ onScreen: false });
   }
 
   async stop(): Promise<{ ok: boolean }> {
+    if (this.mediaTimer) clearTimeout(this.mediaTimer);
+    if (this.frontTimer) clearTimeout(this.frontTimer);
+    this.mediaTimer = this.frontTimer = null;
+    this.helperPort = 0;
+    if (this.media) {
+      this.media = null;
+      this.mediaJson = 'null';
+      this.emit('media', null);
+    }
     this.mirror?.kill();
     this.mirror = null;
     this.shell?.kill();
@@ -632,12 +685,170 @@ export class AndroidManager extends EventEmitter {
     this.emit('paste', s);
   }
 
+  /**
+   * Apps that can be opened, with icons. Android running: asked from the helper (or adb); otherwise
+   * the list remembered from last time — the apps are on TVBox's shelf even before Android starts.
+   */
   async apps(): Promise<AndroidApp[]> {
-    if (!this.running || this.st.phase !== 'running') return [];
-    const out = await this.adb(['shell', 'cmd', 'package', 'query-activities', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LEANBACK_LAUNCHER'], 10000).catch(() => '');
-    const list = parseLauncherApps(out);
-    if (!list.some((a) => a.pkg === 'com.android.vending')) list.unshift({ pkg: 'com.android.vending', name: 'Google Play' });
+    if (!this.running || this.st.phase !== 'running') return this.d.get<AndroidApp[]>('android:apps') || [];
+    let list: AndroidApp[] | null = null;
+    if (await this.ensureHelper()) {
+      const r = (await this.helper<AndroidApp[]>('GET', '/apps').catch(() => null)) || null;
+      // the helper gives each app's own name and icon
+      if (Array.isArray(r)) list = r.filter((a) => !HIDDEN_APPS.has(a.pkg));
+    }
+    if (!list) {
+      const out = await this.adb(['shell', 'cmd', 'package', 'query-activities', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LEANBACK_LAUNCHER'], 10000).catch(() => '');
+      list = parseLauncherApps(out);
+    }
+    if (!list.some((a) => a.pkg === 'com.android.vending')) list.unshift({ pkg: 'com.android.vending', name: 'Google Play', tv: true });
+    list.sort((a, b) => (a.pkg === 'com.android.vending' ? -1 : b.pkg === 'com.android.vending' ? 1 : a.name.localeCompare(b.name, 'ru')));
+    this.d.set('android:apps', list);
     return list;
+  }
+
+  /** Is this app installed? */
+  async hasApp(pkg: string): Promise<boolean> {
+    const out = await this.adb(['shell', 'pm', 'path', pkg], 8000).catch(() => '');
+    return /^package:/m.test(out);
+  }
+
+  /**
+   * Install an app from Google Play by its package: its Play page opens on the TV and TVBox presses
+   * "Install" (the one button Google wants pressed on its own screen). Resolves when it is installed.
+   */
+  async playInstall(pkg: string): Promise<{ ok: boolean; error?: string; already?: boolean }> {
+    if (!/^[a-zA-Z][\w]*(\.[a-zA-Z_][\w]*)+$/.test(pkg)) return { ok: false, error: 'bad_package' };
+    const r = await this.open({ details: pkg });
+    if (!r.ok) return r;
+    if (await this.hasApp(pkg)) return { ok: true, already: true };
+    // the Play page needs a moment; "Install" is the button in focus on an app that is not installed
+    await new Promise((res) => setTimeout(res, 3500));
+    if (await this.hasApp(pkg)) return { ok: true, already: true };
+    this.input(`input keyevent ${ANDROID_KEYS.enter}`);
+    for (let i = 0; i < 90; i++) {
+      await new Promise((res) => setTimeout(res, 2000));
+      if (await this.hasApp(pkg)) {
+        this.log(`installed from Play: ${pkg}`);
+        void this.apps().then((list) => this.emit('apps', list));
+        return { ok: true };
+      }
+    }
+    return { ok: false, error: 'android_install_timeout' };
+  }
+
+  // ------------------------------------------------------------------ helper inside Android
+  /** Installs / updates the helper, lets it read media sessions, forwards its port. */
+  private ensureHelper(): Promise<boolean> {
+    if (!this.running) return Promise.resolve(false);
+    if (this.helperPort) return Promise.resolve(true);
+    this.helperReady ??= (async () => {
+      try {
+        const apk = this.d.helperApk;
+        if (!apk || !fs.existsSync(apk)) {
+          this.log('helper APK missing — apps without icons, no "now playing"');
+          return false;
+        }
+        const dump = await this.adb(['shell', 'dumpsys', 'package', HELPER.pkg], 10000).catch(() => '');
+        const have = Number(/versionCode=(\d+)/.exec(dump)?.[1] || 0);
+        if (have !== HELPER.version) {
+          let out = await this.adb(['install', '-r', '-g', apk], 60000).catch((e: Error & { stdout?: string }) => String(e.stdout || e.message));
+          // signed by another build: replace it
+          if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i.test(out)) {
+            await this.adb(['uninstall', HELPER.pkg]).catch(() => '');
+            out = await this.adb(['install', '-g', apk], 60000).catch((e: Error) => e.message);
+          }
+          this.log(`helper install: ${out.trim().split('\n').pop()}`);
+        }
+        await this.adb(['shell', 'cmd', 'notification', 'allow_listener', HELPER.service]).catch(() => '');
+        const fwd = (await this.adb(['forward', 'tcp:0', `tcp:${HELPER.port}`])).trim();
+        const port = Number(fwd) || 0;
+        if (!port) return false;
+        // the listener starts when Android binds it: give it a few seconds
+        for (let i = 0; i < 20; i++) {
+          this.helperPort = port;
+          const ping = await this.helper<{ v: number }>('GET', '/ping').catch(() => null);
+          if (ping?.v) {
+            this.log(`helper ready (v${ping.v}) on :${port}`);
+            return true;
+          }
+          this.helperPort = 0;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        this.log('helper did not answer');
+        return false;
+      } finally {
+        this.helperReady = null;
+      }
+    })();
+    return this.helperReady;
+  }
+
+  private async helper<T>(method: 'GET' | 'POST', p: string): Promise<T> {
+    if (!this.helperPort) throw new Error('helper_offline');
+    const r = await this.d.fetch(`http://127.0.0.1:${this.helperPort}${p}`, { method, signal: AbortSignal.timeout(4000) } as never);
+    if (!r.ok) throw new Error(`helper_${r.status}`);
+    return (await r.json()) as T;
+  }
+
+  /** What Android apps play: polled while Android runs, published when it changes. */
+  private startMediaWatch(): void {
+    if (this.mediaTimer) return;
+    const tick = async () => {
+      this.mediaTimer = null;
+      if (!this.running) return;
+      if (this.helperPort || (await this.ensureHelper())) {
+        const m = await this.helper<AndroidMedia | null>('GET', '/media').catch(() => undefined);
+        if (m !== undefined) {
+          const media = m && m.state !== 'stopped' && (m.title || m.artist) ? m : null;
+          // compare without the moving position (the remotes count it on their own)
+          const key = JSON.stringify(media ? { ...media, position: Math.round(media.position / 5) } : null);
+          if (key !== this.mediaJson) {
+            this.mediaJson = key;
+            this.media = media;
+            this.emit('media', media);
+          }
+        }
+      }
+      this.mediaTimer = setTimeout(() => void tick(), this.media?.state === 'playing' ? 1500 : 3000);
+    };
+    this.mediaTimer = setTimeout(() => void tick(), 1000);
+  }
+
+  /** Play / pause / next / previous / seek for what an Android app plays. */
+  async mediaControl(action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'stop' | 'seek', seconds?: number): Promise<boolean> {
+    if (!this.helperPort) return false;
+    const r = await this.helper<{ ok: boolean }>('POST', `/media/${action}${action === 'seek' ? `?ms=${Math.max(0, Math.round((seconds || 0) * 1000))}` : ''}`).catch(() => null);
+    setTimeout(() => {
+      this.mediaJson = '';
+    }, 300);
+    return !!r?.ok;
+  }
+
+  /** The app in front inside Android */
+  private async resumed(): Promise<string | null> {
+    const out = await this.adb(['shell', 'dumpsys', 'activity', 'activities'], 6000).catch(() => '');
+    return parseResumed(out);
+  }
+
+  /**
+   * While Android is on the TV: when the person backs out of their app to Google TV's home screen,
+   * TVBox is the home — it comes back instead.
+   */
+  private startFrontWatch(): void {
+    if (this.frontTimer) return;
+    const tick = async () => {
+      this.frontTimer = null;
+      if (!this.running || !this.st.onScreen) return;
+      const pkg = await this.resumed();
+      if (pkg && LAUNCHERS.test(pkg) && Date.now() - this.openedAt > 1500) {
+        this.log('home screen reached — back to TVBox');
+        this.hide();
+        return;
+      }
+      this.frontTimer = setTimeout(() => void tick(), 700);
+    };
+    this.frontTimer = setTimeout(() => void tick(), 1500);
   }
 
   private adb(args: string[], timeout = 15000): Promise<string> {

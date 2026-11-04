@@ -18,6 +18,7 @@ import {
   type QueueItem,
   type RepeatMode,
   type TorrentMeta,
+  type AndroidMedia,
 } from '@tvbox/shared';
 import type { Library } from './library';
 import type { TorrentEngine } from './torrents';
@@ -197,7 +198,24 @@ export class PlayerController extends EventEmitter {
       return { ...base, source: 'webrtc', status: 'playing', title: this.cast.label || 'Трансляция', subtitle: 'Прямая трансляция' };
     }
     const t = this.target;
-    if (!t) return base;
+    if (!t) {
+      const m = this.external?.media;
+      if (!m) return base;
+      return {
+        ...base,
+        source: 'android',
+        status: m.state === 'playing' ? 'playing' : m.state === 'loading' ? 'loading' : m.state === 'error' ? 'error' : 'paused',
+        title: m.title || m.app,
+        subtitle: [m.artist, m.app].filter(Boolean).join(' · '),
+        artist: m.artist,
+        album: m.album,
+        poster: m.art || m.artUrl || undefined,
+        duration: m.duration || 0,
+        position: m.position || 0,
+        hasNext: m.canNext ?? true,
+        hasPrevious: m.canPrevious ?? true,
+      };
+    }
     const r = this.report && this.report.key === t.key ? this.report : null;
     const status: PlayerState['status'] = !r ? 'loading' : r.status === 'ended' ? 'paused' : r.status;
     return {
@@ -243,6 +261,17 @@ export class PlayerController extends EventEmitter {
   private stallTimes: number[] = [];
   /** set by main: a notice on the TV and the remotes */
   notify?: (message: string, kind: 'info' | 'warning') => void;
+  /**
+   * Something playing outside TVBox's own player — an Android app (Spotify, Twitch…). When TVBox
+   * itself plays nothing, it is what the remotes show as "now playing", and their buttons drive it.
+   */
+  private external: { media: AndroidMedia; control: (action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'stop' | 'seek', seconds?: number) => void } | null = null;
+
+  setExternal(e: PlayerController['external']): void {
+    this.external = e;
+    this.emitState(true);
+  }
+
   /** set by main: a Twitch channel was opened (the TV keeps a "recent" list for every phone) */
   onTwitch?: (channel: string, title?: string) => void;
 
@@ -426,6 +455,24 @@ export class PlayerController extends EventEmitter {
 
   // ------------------------------------------------------------------ control
   async control(cmd: ControlCommand): Promise<{ ok: boolean; error?: string }> {
+    // TVBox plays nothing of its own: the buttons go to what the Android app is playing
+    const ext = !this.target && !this.cast.active ? this.external : null;
+    if (ext) {
+      const done = (a: Parameters<typeof ext.control>[0], sec?: number) => {
+        ext.control(a, sec);
+        return { ok: true };
+      };
+      if (cmd.type === 'PLAY_PAUSE') return done('toggle');
+      if (cmd.type === 'PLAY') return done('play');
+      if (cmd.type === 'PAUSE') return done('pause');
+      if (cmd.type === 'STOP') return done('pause');
+      if (cmd.type === 'NEXT') return done('next');
+      if (cmd.type === 'PREVIOUS') return done('previous');
+      if (cmd.type === 'SEEK') return done('seek', cmd.position);
+      if (cmd.type === 'SEEK_RELATIVE') return done('seek', Math.max(0, ext.media.position + cmd.delta));
+    }
+    // TVBox starts its own playback: the Android app is paused rather than playing over it
+    if ((cmd.type === 'PLAY_SOURCE' || cmd.type === 'QUEUE_SET') && this.external?.media.state === 'playing') this.external.control('pause');
     switch (cmd.type) {
       case 'PLAY_SOURCE':
         return this.play(cmd.request);

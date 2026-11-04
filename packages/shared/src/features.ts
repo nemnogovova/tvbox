@@ -7,9 +7,10 @@ import type { TmdbResult } from './types';
 
 /**
  * desktop – Start menu shortcut / registry entry, store – Microsoft Store app,
- * steam – a game launched through steam://, custom – an .exe added from the remote.
+ * steam – a game launched through steam://, custom – an .exe added from the remote,
+ * android – an app from Google Play in TVBox's Android (target = package name).
  */
-export type AppKind = 'desktop' | 'store' | 'steam' | 'custom';
+export type AppKind = 'desktop' | 'store' | 'steam' | 'custom' | 'android';
 
 export interface AppEntry {
   id: string;

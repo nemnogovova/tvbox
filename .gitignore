@@ -29,3 +29,7 @@ release/
 .release-token
 .android-release.jks
 .android-release.json
+
+# shipped inside the TV installer (built by apps/android-helper/build.sh)
+!apps/tv-client/resources/tvbox-helper.apk
+!apps/tv-client/build/

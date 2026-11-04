@@ -77,6 +77,7 @@ const SOURCE_META: Record<
   music: { label: "Музыка", icon: Music2 },
   iptv: { label: "ТВ-канал", icon: Tv },
   twitch: { label: "Twitch", icon: Twitch },
+  android: { label: "Приложение", icon: Store },
 };
 
 export function RemotePanel({ compact }: { compact?: boolean }) {
@@ -740,6 +741,8 @@ function AppOnScreenCard() {
 /** Android (Google TV) is on the TV: its remote — D-pad, back, home, play, typing. */
 function AndroidOnScreenCard() {
   const [text, setText] = useState("");
+  // the app that plays something (Spotify…) names itself
+  const appName = useStore((s) => (s.player.source === "android" ? s.player.subtitle?.split(" · ").pop() : undefined));
   const key = (k: string) => void act(Events.ANDROID_KEY, { key: k });
   const small = "btn-soft h-12 flex-col gap-0.5 px-1 py-1 text-[11px]";
   return (
@@ -751,7 +754,7 @@ function AndroidOnScreenCard() {
         </span>
         <div className="min-w-0 flex-1">
           <div className="label">На экране ТВ</div>
-          <div className="text-[15px] font-bold">Android</div>
+          <div className="truncate text-[15px] font-bold">{appName || "Приложение"}</div>
         </div>
         <button className="btn-soft px-3 py-2 text-xs" onClick={() => key("tvbox")}>
           <MonitorUp size={15} /> TVBox

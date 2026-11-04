@@ -187,16 +187,21 @@ export function GlobalInputs() {
         </div>
       )}
 
-      <Sheet open={!!pasted} onClose={close} title="Запустить на телевизоре?">
+      <Sheet open={!!pasted} onClose={close} title={pasted?.kind === 'play' ? 'Установить на телевизор?' : 'Запустить на телевизоре?'}>
         {pasted && (
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-3 rounded-2xl bg-ink-800 p-4">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ember/15 text-ember">
-                {pasted.kind === 'youtube' ? <Youtube size={20} /> : pasted.kind === 'twitch' ? <Twitch size={20} /> : pasted.kind === 'magnet' ? <Magnet size={20} /> : <Link2 size={20} />}
+                {pasted.kind === 'youtube' ? <Youtube size={20} /> : pasted.kind === 'play' ? <Download size={20} /> : pasted.kind === 'twitch' ? <Twitch size={20} /> : pasted.kind === 'magnet' ? <Magnet size={20} /> : <Link2 size={20} />}
               </div>
               <span className="min-w-0 flex-1 break-all text-sm text-fg-muted line-clamp-3">{pasted.text}</span>
             </div>
-            {pasted.kind === 'twitch' ? (
+            {pasted.kind === 'play' ? (
+              // a Google Play link shared from the phone: installed on the TV's Android
+              <button className="btn-primary" onClick={() => run(() => act(Events.ANDROID_PLAY_INSTALL, { url: pasted.text }, 'Устанавливаем на ТВ — магазин откроется на экране'))}>
+                <Download size={16} /> Установить на телевизор
+              </button>
+            ) : pasted.kind === 'twitch' ? (
               // a live channel never ends: "queue" makes no sense, it just plays
               <button className="btn-primary" onClick={() => run(() => openLink(pasted.text, 'play'))}>
                 <Play size={16} fill="currentColor" /> Смотреть на телевизоре

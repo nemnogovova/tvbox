@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  TVBox helper: lives inside TVBox's Android (Google TV in the emulator) and tells TVBox what it
+  needs to make Android apps feel like TVBox's own — the installed apps with their icons, what is
+  playing (title, cover, position) and play / pause / next for it. TVBox reaches it through
+  `adb forward` on 127.0.0.1:8790; nothing listens outside the emulator.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.nemnogovova.tvbox.helper"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- which apps can be opened (Android 11+ hides other packages unless asked like this) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application android:label="TVBox" android:allowBackup="false" android:hasCode="true">
+        <!-- a notification listener may read every app's media sessions; TVBox enables it with adb -->
+        <service
+            android:name=".MediaListener"
+            android:exported="true"
+            android:label="TVBox"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

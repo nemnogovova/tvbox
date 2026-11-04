@@ -29,6 +29,7 @@ function defaults(): TvConfig {
     uiScale: 1,
     displayMode: 'appliance',
     displayId: undefined,
+    lanDirect: false,
   };
 }
 
@@ -68,7 +69,7 @@ export class ConfigStore {
   }
 
   settings(): TvSettings {
-    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer, sponsorSkip, uiScale, displayMode, displayId } = this.value;
-    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null, sponsorSkip, uiScale, displayMode, displayId };
+    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer, sponsorSkip, uiScale, displayMode, displayId, lanDirect } = this.value;
+    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null, sponsorSkip, uiScale, displayMode, displayId, lanDirect: !!lanDirect };
   }
 }

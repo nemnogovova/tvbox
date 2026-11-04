@@ -10,6 +10,7 @@ import type { Hub } from './hub';
 import type { JsonStore } from './store';
 import { turnCredentials } from './tokens';
 import { TwitchApi } from './twitch';
+import { YoutubeApi } from './youtube';
 
 export interface IceServer {
   urls: string | string[];
@@ -289,6 +290,10 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
     if (!signedIn(req, res)) return;
     void twitchCall(res, () => twitch.top(String(req.query.lang || '') || undefined));
   });
+  app.get('/api/twitch/category', (req, res) => {
+    if (!signedIn(req, res)) return;
+    void twitchCall(res, () => twitch.category(String(req.query.id || ''), String(req.query.lang || '') || undefined));
+  });
   app.get('/api/twitch/live', (req, res) => {
     if (!signedIn(req, res)) return;
     void twitchCall(res, () => twitch.live(String(req.query.logins || '').split(',')));
@@ -311,6 +316,111 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
     store.setTwitchKeys({ clientId, clientSecret });
     twitch.forget();
     return res.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------------ YouTube (official Data API, per account)
+  const youtubeKeys = () =>
+    config.youtubeClientId && config.youtubeClientSecret
+      ? { clientId: config.youtubeClientId, clientSecret: config.youtubeClientSecret }
+      : store.youtubeKeys;
+  const escHtml = (x: string) => x.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const youtubeRedirect = () => `${config.publicUrl}/api/youtube/callback`;
+  const youtube = new YoutubeApi(
+    youtubeKeys,
+    { get: (id) => store.youtubeToken(id), set: (id, t) => store.setYoutubeToken(id, t) },
+    config.sessionSecret,
+    youtubeRedirect,
+    opts.fetch ?? fetch,
+  );
+  const ytCall = async (res: Response, fn: () => Promise<unknown>) => {
+    try {
+      res.json({ ok: true, data: await fn() });
+    } catch (e) {
+      const msg = (e as Error).message || 'youtube_failed';
+      res.status(msg === 'youtube_not_configured' || msg === 'youtube_not_connected' || msg === 'youtube_reconnect' ? 409 : msg === 'not_found' ? 404 : 502).json({ ok: false, error: msg });
+    }
+  };
+  app.get('/api/youtube/status', (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    const acc = store.getAccount(user.id);
+    const t = youtube.connected(user.id);
+    res.json({
+      ok: true,
+      data: { configured: youtube.configured, connected: !!t, channel: t ? { title: t.channelTitle, avatar: t.avatar } : undefined, canSetKeys: !!acc && store.isAdmin(acc), redirectUri: youtubeRedirect() },
+    });
+  });
+  // the phone opens this address: Google asks the person, then comes back to /callback
+  app.get('/api/youtube/connect', (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    try {
+      res.json({ ok: true, data: { url: youtube.authUrl(user.id) } });
+    } catch (e) {
+      res.status(409).json({ ok: false, error: (e as Error).message });
+    }
+  });
+  app.get('/api/youtube/callback', async (req, res) => {
+    const page = (title: string, text: string, ok: boolean) =>
+      res
+        .status(ok ? 200 : 400)
+        .type('html')
+        .send(
+          `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TVBox</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0c10;color:#e8eaf0;font:16px system-ui,sans-serif;text-align:center"><div style="max-width:22rem;padding:2rem"><div style="font-size:3rem">${ok ? '✓' : '×'}</div><h1 style="font-size:1.4rem">${title}</h1><p style="color:#9aa0ad;line-height:1.5">${text}</p>${ok ? '<a href="/" style="display:inline-block;margin-top:.5rem;padding:.8rem 1.4rem;border-radius:1rem;background:#ff8a3d;color:#0b0c10;font-weight:700;text-decoration:none">Открыть TVBox</a>' : ''}</div></body></html>`,
+        );
+    const accountId = youtube.readState(String(req.query.state || ''));
+    if (!accountId) return page('Ссылка устарела', 'Вернитесь в TVBox и нажмите «Подключить YouTube» ещё раз.', false);
+    if (req.query.error) return page('YouTube не подключён', 'Доступ не разрешён. Можно попробовать снова из TVBox.', false);
+    try {
+      const t = await youtube.finish(String(req.query.code || ''), accountId);
+      return page('YouTube подключён', `${t.channelTitle ? `Аккаунт «${escHtml(t.channelTitle)}». ` : ''}Вернитесь в приложение TVBox — подписки и плейлисты уже там. Эту вкладку можно закрыть.`, true);
+    } catch (e) {
+      const m = (e as Error).message;
+      return page('Не получилось', m === 'youtube_bad_keys' ? 'Сервер отклонил ключи Google — проверьте Client ID и Client Secret.' : m === 'youtube_no_refresh' ? 'Google не выдал постоянный доступ — попробуйте подключить ещё раз.' : 'Google не ответил как нужно. Попробуйте ещё раз.', false);
+    }
+  });
+  app.post('/api/youtube/disconnect', (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    youtube.disconnect(user.id);
+    res.json({ ok: true });
+  });
+  app.post('/api/youtube/keys', json, (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    const acc = store.getAccount(user.id);
+    if (!acc || !store.isAdmin(acc)) return res.status(403).json({ ok: false, error: 'forbidden' });
+    const clientId = String(req.body?.clientId || '').trim();
+    const clientSecret = String(req.body?.clientSecret || '').trim();
+    if (!clientId && !clientSecret) {
+      store.setYoutubeKeys(null);
+      return res.json({ ok: true });
+    }
+    if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(clientId) || !/^[\w-]{20,64}$/.test(clientSecret)) return res.status(400).json({ ok: false, error: 'youtube_bad_keys' });
+    store.setYoutubeKeys({ clientId, clientSecret });
+    return res.json({ ok: true });
+  });
+  const ytGet = (path: string, fn: (userId: string, q: Record<string, string>) => Promise<unknown>) =>
+    app.get(`/api/youtube/${path}`, (req, res) => {
+      const user = signedIn(req, res);
+      if (!user) return;
+      void ytCall(res, () => fn(user.id, req.query as Record<string, string>));
+    });
+  ytGet('feed', (u) => youtube.feed(u));
+  ytGet('subscriptions', (u) => youtube.subscriptions(u));
+  ytGet('playlists', (u) => youtube.playlists(u));
+  ytGet('playlist', (u, q) => youtube.playlist(u, String(q.id || ''), q.page ? String(q.page) : undefined));
+  ytGet('channel', (u, q) => youtube.channel(u, String(q.id || '')));
+  ytGet('search', (u, q) => youtube.search(u, String(q.q || '')));
+  ytGet('popular', (u, q) => youtube.popular(u, String(q.region || '').toUpperCase()));
+  ytGet('video', (u, q) => youtube.video(u, String(q.id || '')));
+  ytGet('comments', (u, q) => youtube.comments(u, String(q.id || ''), q.page ? String(q.page) : undefined));
+  app.post('/api/youtube/rate', json, (req, res) => {
+    const user = signedIn(req, res);
+    if (!user) return;
+    const rating = String(req.body?.rating || '');
+    if (!['like', 'dislike', 'none'].includes(rating)) return res.status(400).json({ ok: false, error: 'bad_rating' });
+    void ytCall(res, () => youtube.rate(user.id, String(req.body?.id || ''), rating as 'like' | 'dislike' | 'none'));
   });
 
   // ------------------------------------------------------------------ releases (app downloads + updates)
