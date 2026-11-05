@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { ChevronDown, ListPlus, Plus, Radio, Trash2, Tv } from 'lucide-react';
 import { Events, type IptvBrowseResult, type IptvChannel, type IptvPlaylist } from '@tvbox/shared';
 import { act, control, errorText, isOwner, request, toast, useStore } from '../store/store';
-import { Empty, Sheet, Spinner, cx } from '../components/ui';
+import { Empty, Sheet, Skeleton, Spinner, cx } from '../components/ui';
 import { getPref, setPref } from '../lib/config';
 
 /**
@@ -139,9 +139,7 @@ export function ChannelsPage() {
           Телевизор скачивает список открытых каналов — это нужно один раз
         </div>
       ) : busy && !list.length ? (
-        <div className="flex justify-center py-14 text-fg-muted">
-          <Spinner size={22} />
-        </div>
+        <Skeleton kind="rows" count={8} />
       ) : !list.length ? (
         <Empty icon={<Radio size={28} />} title="Здесь каналов нет" text="Выберите другую страну или категорию — или добавьте свой плейлист." />
       ) : (

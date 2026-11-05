@@ -94,6 +94,10 @@ const newKey = () => `p${Date.now().toString(36)}${keySeq++}`;
 /** Owns "what is playing": resolves requests, queue, progress, state for remotes. */
 export class PlayerController extends EventEmitter {
   private target: PlayTarget | null = null;
+  /** What is on the screen now (the home screen remembers it). */
+  get current(): PlayTarget | null {
+    return this.target;
+  }
   private request: PlayRequest | null = null;
   private queue: QueueItem[] = [];
   /** Previously played requests (for PREVIOUS) */

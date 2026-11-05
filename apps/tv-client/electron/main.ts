@@ -57,6 +57,7 @@ import { SystemMonitor } from './core/monitor';
 import { IptvService, iptvProxyRoute } from './core/iptv';
 import { LOCAL_SERVER, lanAddress, startLocalServer, systemNics, type LocalServer } from './core/local-server';
 import { DirectServer } from './core/direct';
+import { HomeFeedService } from './core/home-feed';
 import { AndroidManager, WINDOW_TITLE as ANDROID_WINDOW, defaultRoot as androidRoot } from './core/android';
 import type { IptvPlaylist } from '@tvbox/shared';
 import type { CastState, RendererReport, TvUi } from '../src/bridge';
@@ -235,12 +236,38 @@ async function main(): Promise<void> {
    * moment (that always wins), takes the focus, then is an ordinary window again.
    */
   let topmostTimer: NodeJS.Timeout | null = null;
+  /** The whole window fades (Windows: a layered window) — TVBox never pops in or out of the screen. */
+  let fadeTimer: NodeJS.Timeout | null = null;
+  const fadeWindow = (to: number, ms: number, done?: () => void) => {
+    if (fadeTimer) clearInterval(fadeTimer);
+    fadeTimer = null;
+    if (!win || win.isDestroyed()) return;
+    const w = win;
+    const from = w.getOpacity();
+    const start = Date.now();
+    fadeTimer = setInterval(() => {
+      if (w.isDestroyed()) return fadeTimer && clearInterval(fadeTimer);
+      const k = Math.min(1, (Date.now() - start) / ms);
+      // ease-out: quick at first, settling softly
+      w.setOpacity(from + (to - from) * (1 - (1 - k) ** 3));
+      if (k >= 1) {
+        if (fadeTimer) clearInterval(fadeTimer);
+        fadeTimer = null;
+        done?.();
+      }
+    }, 16);
+  };
   const showTvbox = () => {
     if (!win || win.isDestroyed()) return;
     if (topmostTimer) clearTimeout(topmostTimer);
     win.setAlwaysOnTop(true, 'screen-saver');
     if (win.isMinimized()) win.restore();
-    if (!win.isVisible()) win.show();
+    if (!win.isVisible()) {
+      // coming back from a program: fade in over it instead of cutting in
+      win.setOpacity(0);
+      win.show();
+      fadeWindow(1, 420);
+    } else if (win.getOpacity() < 1) fadeWindow(1, 300);
     if (wasFullscreen && !win.isFullScreen()) win.setFullScreen(true);
     win.moveTop();
     win.focus();
@@ -272,7 +299,13 @@ async function main(): Promise<void> {
     covering = false;
     win.setAlwaysOnTop(false);
     wasFullscreen = win.isFullScreen() || wasFullscreen;
-    win.hide();
+    // the program is already full screen behind: TVBox dissolves into it
+    const w = win;
+    fadeWindow(0, 380, () => {
+      if (w.isDestroyed() || covering) return w.setOpacity(1);
+      w.hide();
+      w.setOpacity(1);
+    });
   });
   // ------------------------------------------------------------------ Android (Google TV in the emulator)
   const androidWindow = async () => (await desktop.windows().catch(() => [])).find((w) => w.title === ANDROID_WINDOW);
@@ -401,9 +434,28 @@ async function main(): Promise<void> {
   });
   torrents.on('autoplay', (id: string, idx: number) => void player.autoplayTorrent(id, idx));
 
+  // the home screen: what was played here + what is new (YouTube subscriptions, Twitch live)
+  const home = new HomeFeedService({
+    get: (k) => db.getJson(k) ?? undefined,
+    set: (k, v) => db.setJson(k, v),
+    server: () => {
+      const base = config.value.serverUrl === LOCAL_SERVER ? localServer?.url : config.value.serverUrl;
+      return base && config.value.token ? { base, token: config.value.token } : null;
+    },
+    twitchLogins: () => (db.getJson<TwitchRecent[]>('twitch:recent') || []).map((r) => r.channel),
+    log: (m) => console.log(m),
+  });
+  home.on('change', (h) => send('tv:home', h));
+  conn.on('online', () => home.start());
+  ipcMain.handle('tv:home', () => {
+    void home.refresh();
+    return home.value;
+  });
+
   let blocker: number | null = null;
   player.on('state', (s) => {
     conn.emitEvent(Events.PLAYER_STATE, s);
+    home.played(player.current, s.status === 'playing');
     torrents.setPlaybackActive(player.mediaActive);
     const playing = player.isPlaying;
     if (playing && blocker === null) blocker = powerSaveBlocker.start('prevent-display-sleep');
@@ -1174,6 +1226,7 @@ async function main(): Promise<void> {
     android.dispose();
     void localServer?.close();
     void direct.stop();
+    home.stop();
     cursor.stop();
     monitor.dispose();
     iptv.dispose();

@@ -114,6 +114,33 @@ export interface CastState {
   kind?: 'stream' | 'image';
 }
 
+/** One picture on the home screen (it is not clickable: everything is picked on the phone). */
+export interface HomeCard {
+  id: string;
+  source: 'continue' | 'youtube' | 'twitch' | 'iptv' | 'music' | 'library' | 'video';
+  title: string;
+  subtitle?: string;
+  /** a 16:9 picture (thumbnail, backdrop, live preview) */
+  image?: string;
+  /** a square / logo picture (album cover, channel logo, avatar) */
+  art?: string;
+  /** 0..1 watched */
+  progress?: number;
+  live?: boolean;
+  /** short note on the card: "Новое", "12 тыс. зрителей" */
+  note?: string;
+  at?: number;
+}
+
+export interface HomeFeed {
+  /** what was played on this TV, newest first (YouTube, Twitch, channels, music, links) */
+  history: HomeCard[];
+  /** new videos from the household's YouTube subscriptions */
+  youtube: HomeCard[];
+  /** Twitch channels watched here that are live right now */
+  twitch: HomeCard[];
+}
+
 export interface TvBridge {
   getStatus: () => Promise<TvStatus>;
   getCatalog: () => Promise<MediaItem[]>;
@@ -140,6 +167,9 @@ export interface TvBridge {
   onActivity: (cb: () => void) => () => void;
   /** A program is starting from the remote (null when it is on screen / failed) */
   onLaunching: (cb: (a: { name: string; icon?: string } | null) => void) => () => void;
+  /** What the home screen shows besides the library (older main process: absent) */
+  getHome?: () => Promise<HomeFeed>;
+  onHome?: (cb: (h: HomeFeed) => void) => () => void;
 }
 
 declare global {

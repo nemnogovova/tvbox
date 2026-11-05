@@ -1043,6 +1043,19 @@ describe('youtube (official Data API, each person connects their own account)', 
     const feed = (await get('/api/youtube/feed')).body.data;
     expect(feed.map((v: { id: string }) => v.id)).toEqual(['aaaaaaaaaa2', 'aaaaaaaaaa1']);
     expect(feed[0]).toMatchObject({ duration: 3723, views: 1000, channel: 'Chan', thumb: 'https://i/aaaaaaaaaa2.jpg' });
+    // the TV of that home shows the newest of the owner's subscriptions on its home screen
+    const adminId = s2.store.accounts.find((x) => x.username === 'admin')!.id;
+    const homeId = s2.store.homesOf(adminId)[0]?.home.id ?? s2.store.createHome(adminId, 'Дом').id;
+    const tvToken = s2.auth.issueTvToken(homeId, 'TV');
+    expect((await request(s2.httpServer).get('/api/tv/home')).status).toBe(401);
+    expect((await get('/api/tv/home')).status).toBe(401); // a person, not a TV
+    const th = (await get('/api/tv/home?twitch=shroud', tvToken)).body;
+    expect(th.ok).toBe(true);
+    expect(th.data.youtube.map((v: { id: string }) => v.id)).toEqual(['aaaaaaaaaa2', 'aaaaaaaaaa1']);
+    expect(th.data.twitch).toEqual([]); // Twitch is not set up on this server
+    const before = calls.length;
+    await get('/api/tv/home', tvToken); // kept for a while: the quota is shared by the whole home
+    expect(calls.length).toBe(before);
     expect((await get('/api/youtube/playlists')).body.data.map((p: { id: string }) => p.id)).toEqual(['liked', 'PLxxxxxxxxxxxx']);
     expect((await get('/api/youtube/playlist?id=liked')).body.data.videos[0].id).toBe('aaaaaaaaaa1');
     expect((await get('/api/youtube/video?id=aaaaaaaaaa1')).body.data).toMatchObject({ rating: 'like', description: 'desc' });

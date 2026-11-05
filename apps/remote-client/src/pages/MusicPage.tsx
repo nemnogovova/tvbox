@@ -34,7 +34,7 @@ import { act, errorText, isOwner, request, toast, useStore } from '../store/stor
 import { formatTotal, playTracks, queueTrack, useCover } from '../lib/music';
 import { getPref, setPref } from '../lib/config';
 import { useBack } from '../lib/back';
-import { Empty, Section, Segmented, Spinner, cx } from '../components/ui';
+import { Empty, Section, Segmented, Skeleton, Spinner, cx } from '../components/ui';
 
 type Detail = { type: 'album' | 'artist' | 'playlist'; id: string; sourceId: string; title: string };
 
@@ -76,12 +76,7 @@ export function MusicPage() {
   }, []);
 
   if (!tvOnline && !sources) return <Empty icon={<Music2 size={28} />} title="Телевизор не в сети" text="Музыкальные сервисы подключены к ТВ-клиенту — включите его." />;
-  if (sources === null)
-    return (
-      <div className="flex justify-center py-20">
-        <Spinner />
-      </div>
-    );
+  if (sources === null) return <Skeleton kind="squares" count={10} />;
 
   if (!sources.length || manage) {
     return (
@@ -225,12 +220,7 @@ function Browse({ source, view, onOpen }: { source: MusicSource; view: MusicView
         }
       />
     );
-  if (!data)
-    return (
-      <div className="flex justify-center py-16">
-        <Spinner />
-      </div>
-    );
+  if (!data) return <Skeleton kind="squares" count={10} />;
 
   const count = (data.albums?.length || 0) + (data.artists?.length || 0) + (data.playlists?.length || 0) + (data.tracks?.length || 0);
   const more = async () => {
@@ -275,12 +265,7 @@ function SearchResults({ query, sourceId, onOpen }: { query: string; sourceId?: 
     }, 350);
     return () => clearTimeout(t);
   }, [query, sourceId]);
-  if (!data)
-    return (
-      <div className="flex justify-center py-12">
-        <Spinner />
-      </div>
-    );
+  if (!data) return <Skeleton kind="rows" count={6} />;
   const empty = !data.tracks?.length && !data.albums?.length && !data.artists?.length;
   if (empty) return <Empty icon={<Search size={26} />} title="Ничего не найдено" />;
   return (
@@ -407,11 +392,7 @@ function DetailView({ d, onBack, onOpen }: { d: Detail; onBack: () => void; onOp
         </div>
       </div>
       {error && <p className="rounded-2xl bg-bad/10 px-4 py-3 text-sm text-bad">{error}</p>}
-      {!data && !error && (
-        <div className="flex justify-center py-12">
-          <Spinner />
-        </div>
-      )}
+      {!data && !error && <Skeleton kind="squares" count={10} />}
       {data && (
         <>
           {data.tracks.length > 0 && <PlayBar tracks={data.tracks} />}

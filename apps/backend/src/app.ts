@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import express, { type Express, type Request, type Response } from 'express';
 import { PARTY_ADD_WINDOW_MS, PARTY_QUEUE_MAX, Throttle, cleanGuestName, guestQueued, partyInfo, partyRequest } from './party';
-import { Events, PROTOCOL_VERSION, type ControlCommand, type ReleaseInfo, type ReleasePlatform, type ReleasesManifest, type User, type InviteInfo } from '@tvbox/shared';
+import { Events, PROTOCOL_VERSION, type ControlCommand, type ReleaseInfo, type ReleasePlatform, type ReleasesManifest, type User, type InviteInfo, type YtVideo } from '@tvbox/shared';
 import type { BackendConfig } from './config';
 import type { AuthService } from './auth';
 import type { Hub } from './hub';
@@ -415,6 +415,29 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
   ytGet('popular', (u, q) => youtube.popular(u, String(q.region || '').toUpperCase()));
   ytGet('video', (u, q) => youtube.video(u, String(q.id || '')));
   ytGet('comments', (u, q) => youtube.comments(u, String(q.id || ''), q.page ? String(q.page) : undefined));
+  // ------------------------------------------------------------------ the TV's home screen
+  // What is new for this home: the newest videos of a member's YouTube subscriptions (the owner's
+  // first) and which of the Twitch channels watched on this TV are live. Asked by the TV itself.
+  const tvHomeCache = new Map<string, { at: number; youtube: YtVideo[] }>();
+  app.get('/api/tv/home', async (req, res) => {
+    const out = auth.verifySession(bearer(req));
+    if (!out.ok || !out.isTv || !out.user.homeId) return res.status(401).json({ ok: false, error: out.ok ? 'forbidden' : out.error });
+    const home = store.getHome(out.user.homeId);
+    if (!home) return res.status(404).json({ ok: false, error: 'no_home' });
+    let youtubeList: YtVideo[] = [];
+    const cached = tvHomeCache.get(home.id);
+    if (cached && Date.now() - cached.at < 30 * 60_000) youtubeList = cached.youtube;
+    else if (youtube.configured) {
+      const members = [...home.members].sort((a, b) => (a.role === 'owner' ? 0 : 1) - (b.role === 'owner' ? 0 : 1));
+      const who = members.find((m) => youtube.connected(m.accountId));
+      if (who) youtubeList = await youtube.feed(who.accountId).catch(() => cached?.youtube || []);
+      tvHomeCache.set(home.id, { at: Date.now(), youtube: youtubeList });
+    }
+    const logins = String(req.query.twitch || '').split(',').filter(Boolean).slice(0, 30);
+    const twitchList = twitch.configured && logins.length ? await twitch.live(logins).catch(() => []) : [];
+    res.json({ ok: true, data: { youtube: youtubeList.slice(0, 12), twitch: twitchList.filter((c) => c.live) } });
+  });
+
   app.post('/api/youtube/rate', json, (req, res) => {
     const user = signedIn(req, res);
     if (!user) return;

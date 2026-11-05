@@ -34,6 +34,8 @@ export interface Toast {
   id: number;
   kind: ToastKind;
   message: string;
+  /** fading out */
+  leaving?: boolean;
 }
 
 type ConnStatus = 'connecting' | 'online' | 'offline';
@@ -121,7 +123,8 @@ export function toast(message: string, kind: ToastKind = 'info', ms = 3500): voi
   // felt without looking: an error buzzes twice
   if (kind === 'error') haptic('double');
   set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message }] }));
-  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), ms);
+  setTimeout(() => set((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) })), ms);
+  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), ms + 260);
 }
 
 const ERROR_TEXT: Record<string, string> = {

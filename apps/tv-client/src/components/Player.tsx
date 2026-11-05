@@ -80,6 +80,8 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
   const [subId, setSubId] = useState<string | null>(target.subtitleId ?? null);
   const [osd, setOsd] = useState(true);
   const [status, setStatus] = useState<RendererStatus>('loading');
+  /** the first frame is on screen: the picture fades in over the "switching on" card */
+  const [started, setStarted] = useState(false);
   /** a TV channel gave up (the main process may still switch to its next stream) */
   const [failed, setFailed] = useState(false);
   const [, force] = useState(0);
@@ -280,6 +282,7 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
 
   const onStatus = (s: RendererStatus) => {
     setStatus(s);
+    if (s === 'playing') setStarted(true);
     report({ status: s }, true);
   };
 
@@ -310,7 +313,7 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
         autoPlay
         playsInline
         preload="auto"
-        className={target.kind === 'audio' ? 'hidden' : 'h-full w-full object-contain'}
+        className={target.kind === 'audio' ? 'hidden' : `h-full w-full object-contain transition-opacity duration-700 ease-out ${started ? 'opacity-100' : 'opacity-0'}`}
         onPlaying={() => onStatus('playing')}
         onPause={() => onStatus('paused')}
         onWaiting={() => onStatus('loading')}
@@ -327,6 +330,8 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
         {subSrc && <track key={subSrc} kind="subtitles" src={subSrc} default label={sub?.label} />}
       </video>
 
+      {target.kind === 'video' && <Preroll target={target} visible={!started && !failed} />}
+
       {failed && (
         <div className="absolute inset-0 flex animate-fade-in flex-col items-center justify-center gap-4 bg-black/70 text-center">
           {target.poster && <img src={target.poster} alt="" className="mb-2 h-[6rem] max-w-[14rem] object-contain opacity-80" />}
@@ -338,7 +343,7 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
       {/* OSD */}
       {target.source !== 'music' && !failed && <div
         className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-[5vw] pb-[5vh] pt-[16vh] transition-opacity duration-700 ${
-          osd || status !== 'playing' || target.kind === 'audio' ? 'opacity-100' : 'opacity-0'
+          (osd || status !== 'playing' || target.kind === 'audio') && (started || target.kind === 'audio') ? 'opacity-100' : 'opacity-0'
         }`}
       >
         <div className="flex items-end gap-6">
@@ -370,13 +375,50 @@ function MediaPlayer({ target }: { target: PlayTarget }) {
   );
 }
 
+/**
+ * Between "pressed on the phone" and the first frame: what is coming, calmly — the film's own
+ * picture, a channel's logo — never a black screen. Channel by channel it reads like a TV zapping.
+ */
+function Preroll({ target, visible }: { target: PlayTarget; visible: boolean }) {
+  const art = target.backdrop || (target.source !== 'iptv' ? target.poster : undefined);
+  const logo = target.source === 'iptv' ? target.poster : undefined;
+  return (
+    <div className={`pointer-events-none absolute inset-0 overflow-hidden bg-ink-950 transition-opacity duration-700 ease-out ${visible ? 'opacity-100' : 'opacity-0'}`}>
+      {art ? (
+        <img src={art} alt="" className="absolute inset-0 h-full w-full object-cover opacity-45" style={{ animation: 'kenburns-slow 14s linear forwards' }} />
+      ) : (
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,rgba(255,122,69,0.10),transparent_60%)]" />
+      )}
+      <div className="absolute inset-0 bg-[linear-gradient(0deg,rgba(5,6,10,.95)_0%,rgba(5,6,10,.4)_55%,rgba(5,6,10,.6)_100%)]" />
+      <div className="absolute inset-x-[5vw] bottom-[9vh] flex items-end gap-[2vw]" style={{ animation: 'caption-in .8s cubic-bezier(.2,.8,.2,1) both' }}>
+        {logo && (
+          <div className="flex h-[9rem] w-[9rem] shrink-0 items-center justify-center rounded-[1.6rem] bg-white/[0.94] p-[1.2rem] shadow-2xl">
+            <img src={logo} alt="" className="max-h-full max-w-full object-contain" />
+          </div>
+        )}
+        <div className="min-w-0">
+          <div className="flex items-center gap-[0.8rem] text-[1.3rem] font-semibold text-fg-muted">
+            <span className="relative flex h-[0.65rem] w-[0.65rem]">
+              <span className="absolute inset-0 animate-ping rounded-full bg-fg/60" />
+              <span className="relative h-full w-full rounded-full bg-fg" />
+            </span>
+            {target.live ? 'Включаем канал' : target.startAt && target.startAt > 30 ? `Продолжаем с ${formatDuration(target.startAt)}` : 'Включаем'}
+          </div>
+          <div className="mt-[0.8vh] line-clamp-2 text-[3.4rem] font-extrabold leading-[1.05] tracking-[-0.02em]">{target.title}</div>
+          {target.subtitle && <div className="mt-[0.8vh] truncate text-[1.4rem] text-fg-muted">{target.subtitle}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function MusicScreen({ target, pos, dur, status }: { target: PlayTarget; pos: number; dur: number; status: RendererStatus }) {
   return (
     <div className="absolute inset-0 overflow-hidden">
-      {target.backdrop && <img src={target.backdrop} alt="" className="absolute inset-0 h-full w-full scale-125 animate-drift object-cover opacity-40 blur-[80px]" />}
+      {target.backdrop && <img src={target.backdrop} alt="" className="absolute inset-0 h-full w-full scale-125 animate-drift object-cover opacity-40 blur-[80px]" style={{ animation: 'fade-in 1.4s ease both, drift 60s ease-in-out infinite' }} />}
       <div className="absolute inset-0 bg-gradient-to-br from-black/30 via-black/50 to-black/80" />
       <div className="relative flex h-full items-center gap-[5vw] px-[8vw]">
-        <div className="relative aspect-square h-[56vh] shrink-0 overflow-hidden rounded-[2.5rem] bg-ink-800 shadow-[0_40px_120px_-20px_rgba(0,0,0,0.9)]">
+        <div className="relative aspect-square h-[56vh] shrink-0 overflow-hidden rounded-[2.5rem] bg-ink-800 shadow-[0_40px_120px_-20px_rgba(0,0,0,0.9)]" style={{ animation: 'cover-in .9s cubic-bezier(.2,.8,.2,1) both' }}>
           {target.poster ? (
             <img src={target.poster} alt="" className="h-full w-full object-cover" />
           ) : (
@@ -385,7 +427,7 @@ function MusicScreen({ target, pos, dur, status }: { target: PlayTarget; pos: nu
             </div>
           )}
         </div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1" style={{ animation: 'caption-in 1s cubic-bezier(.2,.8,.2,1) .15s both' }}>
           <div className="mb-4 flex items-center gap-3 text-[1.3rem] font-semibold uppercase tracking-[0.2em] text-ember">
             {status === 'loading' ? (
               <div className="h-6 w-6 animate-spin rounded-full border-[3px] border-white/20 border-t-ember" />

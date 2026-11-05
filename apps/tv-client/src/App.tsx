@@ -15,6 +15,18 @@ interface Toast {
   id: number;
   message: string;
   kind?: string;
+  leaving?: boolean;
+}
+
+/** Keeps the last value for a moment after it becomes null, so things can fade out instead of vanishing. */
+function useLingering<T>(value: T | null, ms: number): { value: T | null; leaving: boolean } {
+  const [kept, setKept] = useState<T | null>(value);
+  useEffect(() => {
+    if (value) return setKept(value);
+    const t = setTimeout(() => setKept(null), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return { value: value ?? kept, leaving: !value && !!kept };
 }
 
 export default function App() {
@@ -62,7 +74,8 @@ export default function App() {
       window.tvbox.onToast((t) => {
         const id = seq++;
         setToasts((x) => [...x.slice(-2), { id, ...t }]);
-        setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), 5000);
+        setTimeout(() => setToasts((x) => x.map((y) => (y.id === id ? { ...y, leaving: true } : y))), 4600);
+        setTimeout(() => setToasts((x) => x.filter((y) => y.id !== id)), 5100);
       }),
     ];
     return () => offs.forEach((o) => o());
@@ -107,6 +120,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const launch = useLingering(launching, 600);
   let screen;
   if (cast.active) screen = <CastView cast={cast} />;
   else if (target) screen = <Player target={target} />;
@@ -138,16 +152,24 @@ export default function App() {
           ))}
         </div>
       )}
-      <div className="relative min-h-0 flex-1">{screen}</div>
+      <div className="relative min-h-0 flex-1">
+        {/* each screen comes in softly; a new film / channel inside the player is handled there */}
+        <div key={cast.active ? 'cast' : target ? 'player' : screen.type === Pairing ? 'pairing' : saver ? 'saver' : 'home'} className="screen-in absolute inset-0">
+          {screen}
+        </div>
+      </div>
       {!saver && !target && <ScreensaverPreload idle={idle} />}
-      {launching && <LaunchScreen app={launching} />}
+      {launch.value && <LaunchScreen app={launch.value} leaving={launch.leaving} />}
       {ui.party && !launching && !(screen.type === Home && idle.widgets.some((w) => w.enabled && w.type === 'qr')) && <PartyBadge party={ui.party} />}
       <div className="pointer-events-none absolute right-[2.5vw] top-[3vh] z-50 flex w-[30vw] flex-col gap-3">
         {toasts.map((t) => {
           const Icon = t.kind === 'success' ? CheckCircle2 : t.kind === 'error' ? XCircle : t.kind === 'warning' ? AlertTriangle : Info;
           const color = t.kind === 'success' ? 'text-ok' : t.kind === 'error' ? 'text-bad' : t.kind === 'warning' ? 'text-warn' : 'text-ember';
           return (
-            <div key={t.id} className="flex animate-rise items-center gap-4 rounded-3xl border border-white/10 bg-ink-800/90 px-6 py-4 text-[1.3rem] shadow-2xl backdrop-blur-xl">
+            <div
+              key={t.id}
+              className={`flex items-center gap-4 rounded-3xl border border-white/10 bg-ink-800/90 px-6 py-4 text-[1.3rem] shadow-2xl backdrop-blur-xl transition-all duration-500 ease-out ${t.leaving ? 'translate-x-[2vw] opacity-0' : 'animate-rise'}`}
+            >
               <Icon size={28} className={`shrink-0 ${color}`} />
               <span>{t.message}</span>
             </div>
@@ -176,9 +198,9 @@ function PartyBadge({ party }: { party: NonNullable<TvUi['party']> }) {
 }
 
 /** Full-screen "Starting Jackbox…" while a program launched from the remote opens. */
-function LaunchScreen({ app }: { app: { name: string; icon?: string } }) {
+function LaunchScreen({ app, leaving }: { app: { name: string; icon?: string }; leaving: boolean }) {
   return (
-    <div className="absolute inset-0 z-40 flex animate-fade-in flex-col items-center justify-center bg-ink-950/95 backdrop-blur-2xl">
+    <div className={`absolute inset-0 z-40 flex flex-col items-center justify-center bg-ink-950/95 backdrop-blur-2xl ${leaving ? 'animate-[fade-out_.6s_ease_forwards]' : 'animate-fade-in'}`}>
       <div className="absolute inset-0 overflow-hidden">
         <div className="absolute left-1/2 top-1/2 h-[60vh] w-[60vh] -translate-x-1/2 -translate-y-1/2 animate-pulse-dot rounded-full bg-ember/10 blur-[120px]" />
       </div>

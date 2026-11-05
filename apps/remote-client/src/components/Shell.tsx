@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AppWindow, Clapperboard, Gamepad2, LayoutGrid, Library, Music2 } from 'lucide-react';
 import { Events } from '@tvbox/shared';
 import { act, isOwner, serverOutdated, useStore } from '../store/store';
@@ -82,6 +82,18 @@ export function Shell({
   title?: string;
 }) {
   const desktop = useIsDesktop();
+  // every tab keeps its own scroll position: coming back lands where you left
+  const mainRef = useRef<HTMLElement>(null);
+  const scrolls = useRef(new Map<string, number>());
+  const pageKey = `${tab}:${title || ''}`;
+  const lastKey = useRef(pageKey);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el || lastKey.current === pageKey) return;
+    lastKey.current = pageKey;
+    el.scrollTop = scrolls.current.get(pageKey) ?? 0;
+  }, [pageKey]);
+  const onScroll = () => mainRef.current && scrolls.current.set(lastKey.current, mainRef.current.scrollTop);
   const activeDownloads = useStore((s) => s.torrents.filter((t) => t.status === 'downloading' || t.status === 'metadata').length);
   const casting = useCast((s) => !!s.session);
   const party = useStore((s) => !!s.party);
@@ -116,10 +128,12 @@ export function Shell({
             {user && <div className="mt-3 truncate text-xs text-fg-dim">{user.username ? `@${user.username}` : user.email || user.name}</div>}
           </div>
         </nav>
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main ref={mainRef} onScroll={onScroll} className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto max-w-5xl px-8 py-8">
             <OutdatedBanner />
-            {content}
+            <div key={pageKey} className="animate-page-in">
+              {content}
+            </div>
           </div>
         </main>
         <aside className="w-[400px] shrink-0 overflow-y-auto border-l border-white/5 bg-ink-950/40 px-5 py-6 xl:w-[430px]">{remote}</aside>
@@ -138,17 +152,25 @@ export function Shell({
         <span className="min-w-0 flex-1 truncate text-base font-extrabold">{tab === 'remote' ? 'TVBox' : title || current?.label}</span>
         <TvStatusPill />
       </header>
-      <main className="flex-1 overflow-y-auto">
+      <main ref={mainRef} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-2xl px-4 pb-28 pt-4">
           <OutdatedBanner />
-          {tab === 'remote' ? remote : content}
+          <div key={pageKey} className="animate-page-in">
+            {tab === 'remote' ? remote : content}
+          </div>
         </div>
       </main>
       <nav
         className="fixed inset-x-0 bottom-0 z-40 border-t border-white/5 bg-ink-900/90 backdrop-blur-xl"
         style={{ paddingBottom: 'var(--safe-bottom)' }}
       >
-        <div className="mx-auto grid max-w-2xl grid-cols-5">
+        <div className="relative mx-auto grid max-w-2xl grid-cols-5">
+          {/* one pill glides to the chosen tab instead of jumping */}
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-3 h-8 w-14 rounded-full bg-ember/15 transition-transform duration-[380ms] ease-[cubic-bezier(.3,1.25,.5,1)]"
+            style={{ left: 'calc(10% - 28px)', transform: `translateX(calc(${Math.max(0, NAV.findIndex((n) => n.tab === tab))} * (min(100vw, 42rem) / 5)))` }}
+          />
           {NAV.map(({ tab: t, label, icon: Icon }) => (
             <button
               key={t}
@@ -156,7 +178,7 @@ export function Shell({
               aria-current={tab === t ? 'page' : undefined}
               className={cx('relative flex min-w-0 flex-col items-center gap-1 pb-2.5 pt-3 text-[11px] font-bold transition', tab === t ? 'text-fg' : 'text-fg-dim')}
             >
-              <span className={cx('flex h-8 w-14 items-center justify-center rounded-full transition', tab === t && 'bg-ember/15 text-ember')}>
+              <span className={cx('relative flex h-8 w-14 items-center justify-center rounded-full transition-colors duration-300', tab === t && 'text-ember')}>
                 <Icon size={21} strokeWidth={tab === t ? 2.4 : 2} />
               </span>
               {label}

@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { ChevronLeft, ExternalLink, Search, Twitch, Users } from 'lucide-react';
 import { Events, extractTwitch, type TwitchChannelInfo, type TwitchRecent } from '@tvbox/shared';
 import { control, errorText, request, toast, useStore } from '../store/store';
-import { Empty, Section, Spinner, cx } from '../components/ui';
+import { Empty, Section, Skeleton, Spinner, cx } from '../components/ui';
 import { getToken } from '../lib/config';
 import { openExternal } from '../lib/native';
 
@@ -177,9 +177,7 @@ export function TwitchPage() {
           }
         >
           {catStreams === null ? (
-            <div className="flex justify-center py-8 text-fg-muted">
-              <Spinner size={20} />
-            </div>
+            <Skeleton kind="tiles" count={6} />
           ) : catStreams.length ? (
             <Grid items={catStreams} playing={playing} onPlay={play} />
           ) : (
@@ -222,9 +220,7 @@ export function TwitchPage() {
       {status?.configured && !found && !cat && (
         <TwitchSection title="Популярное сейчас">
           {top === null ? (
-            <div className="flex justify-center py-8 text-fg-muted">
-              <Spinner size={20} />
-            </div>
+            <Skeleton kind="tiles" count={6} />
           ) : top.length ? (
             <Grid items={top} playing={playing} onPlay={play} />
           ) : (

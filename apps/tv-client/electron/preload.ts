@@ -34,6 +34,8 @@ const api: TvBridge = {
   onToast: on('tv:toast'),
   onActivity: on('tv:activity'),
   onLaunching: on('tv:launching'),
+  getHome: () => ipcRenderer.invoke('tv:home'),
+  onHome: on('tv:home'),
 };
 
 contextBridge.exposeInMainWorld('tvbox', api);

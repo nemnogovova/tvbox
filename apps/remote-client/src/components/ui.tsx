@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, AlertTriangle, Info, X, XCircle, Loader2 } from 'lucide-react';
 import { useStore } from '../store/store';
@@ -26,7 +26,10 @@ export function Toasts() {
         return (
           <div
             key={t.id}
-            className="pointer-events-auto flex w-full max-w-sm animate-rise items-start gap-3 rounded-2xl border border-white/10 bg-ink-750/95 px-4 py-3 text-sm shadow-2xl backdrop-blur-xl"
+            className={cx(
+              'pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-2xl border border-white/10 bg-ink-750/95 px-4 py-3 text-sm shadow-2xl backdrop-blur-xl',
+              t.leaving ? 'animate-toast-out' : 'animate-toast-in',
+            )}
           >
             <Icon size={18} className={cx('mt-0.5 shrink-0', color)} />
             <span className="leading-snug">{t.message}</span>
@@ -53,14 +56,25 @@ export function Sheet({
 }) {
   // Esc / Android back / browser back close the topmost sheet only
   useBack(open, onClose);
-  if (!open) return null;
+  // closing slides the sheet down instead of cutting it away: what it showed stays for the ride
+  const [shown, setShown] = useState(open);
+  const last = useRef<ReactNode>(children);
+  if (open) last.current = children;
+  useEffect(() => {
+    if (open) return setShown(true);
+    const t = setTimeout(() => setShown(false), 240);
+    return () => clearTimeout(t);
+  }, [open]);
+  if (!open && !shown) return null;
+  const closing = !open;
   return createPortal(
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[200] flex items-end justify-center sm:items-center sm:p-6" onMouseDown={onClose}>
-      <div className="absolute inset-0 animate-fade-in bg-black/70 backdrop-blur-sm" />
+    <div role="dialog" aria-modal="true" className={cx('fixed inset-0 z-[200] flex items-end justify-center sm:items-center sm:p-6', closing && 'pointer-events-none')} onMouseDown={onClose}>
+      <div className={cx('absolute inset-0 bg-black/70 backdrop-blur-sm', closing ? 'animate-fade-out' : 'animate-fade-in')} />
       <div
         onMouseDown={(e) => e.stopPropagation()}
         className={cx(
-          'relative flex max-h-[92vh] w-full animate-sheet flex-col overflow-hidden rounded-t-[28px] border border-white/10 bg-ink-850 shadow-2xl sm:animate-pop sm:rounded-[28px]',
+          'relative flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-[28px] border border-white/10 bg-ink-850 shadow-2xl sm:rounded-[28px]',
+          closing ? 'animate-sheet-out sm:animate-pop-out' : 'animate-sheet sm:animate-pop',
           wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
         )}
         style={{ paddingBottom: 'var(--safe-bottom)' }}
@@ -74,10 +88,42 @@ export function Sheet({
             </button>
           </div>
         )}
-        <div className="overflow-y-auto px-5 pb-5">{children}</div>
+        <div className="overflow-y-auto overscroll-contain px-5 pb-5">{open ? children : last.current}</div>
       </div>
     </div>,
     document.body,
+  );
+}
+
+/** Where content is about to appear: its shape, gently shimmering (instead of a lone spinner). */
+export function Skeleton({ kind, count = 6 }: { kind: 'rows' | 'tiles' | 'posters' | 'squares'; count?: number }) {
+  const items = Array.from({ length: count }, (_, i) => i);
+  const fade = (i: number) => ({ opacity: Math.max(0.25, 1 - i * (0.75 / count)) });
+  if (kind === 'rows')
+    return (
+      <div className="flex flex-col gap-2" aria-busy="true" aria-label="Загрузка">
+        {items.map((i) => (
+          <div key={i} className="flex items-center gap-3 rounded-2xl px-1 py-2" style={fade(i)}>
+            <div className="skeleton h-12 w-16 shrink-0 rounded-xl" />
+            <div className="flex-1 space-y-2">
+              <div className="skeleton h-3.5 w-2/3 rounded-full" />
+              <div className="skeleton h-2.5 w-1/3 rounded-full" />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  const shape = kind === 'tiles' ? 'aspect-video rounded-xl' : kind === 'posters' ? 'aspect-[2/3] rounded-xl' : 'aspect-square rounded-2xl';
+  const cols = kind === 'tiles' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-3 sm:grid-cols-4 lg:grid-cols-5';
+  return (
+    <div className={cx('grid gap-3', cols)} aria-busy="true" aria-label="Загрузка">
+      {items.map((i) => (
+        <div key={i} style={fade(i)}>
+          <div className={cx('skeleton w-full', shape)} />
+          <div className="skeleton mt-2 h-3 w-3/4 rounded-full" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -96,7 +142,7 @@ export function Toggle({ checked, onChange, disabled }: { checked: boolean; onCh
     >
       <span
         className={cx(
-          'absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all',
+          'absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all duration-300 ease-[cubic-bezier(.3,1.4,.5,1)]',
           checked ? 'left-6' : 'left-1',
         )}
       />

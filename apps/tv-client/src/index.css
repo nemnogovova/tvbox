@@ -10,6 +10,8 @@
      --ui-scale is the "interface size" setting (small TV far away / huge TV close by) */
   --ui-scale: 1;
   font-size: calc(clamp(12px, 0.84vw, 36px) * var(--ui-scale));
+  /* "interface size" from the remote: everything grows / shrinks smoothly, no jump */
+  transition: font-size 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 html,
@@ -53,4 +55,63 @@ video::cue {
 }
 .titlebar button {
   -webkit-app-region: no-drag;
+}
+
+/* ---- motion: slow, soft, never a jump ---- */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+/* the big picture drifts a little while it is on screen */
+@keyframes kenburns-slow {
+  from { transform: scale(1.04) translate3d(0, 0, 0); }
+  to { transform: scale(1.12) translate3d(-1.2%, -0.8%, 0); }
+}
+@keyframes float-art {
+  from { transform: translate3d(0, 2vh, 0) scale(0.97); }
+  to { transform: translate3d(0, -1vh, 0) scale(1); }
+}
+@keyframes caption-in {
+  from { opacity: 0; transform: translate3d(0, 1.6vh, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes shelf-in {
+  from { opacity: 0; transform: translate3d(2vw, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes aurora-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(12vw, 10vh, 0) scale(1.15); }
+}
+@keyframes aurora-b {
+  from { transform: translate3d(0, 0, 0) scale(1.1); }
+  to { transform: translate3d(-14vw, -8vh, 0) scale(0.95); }
+}
+@keyframes cover-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+/* every screen (home, a film, the pairing screen) comes in softly */
+@keyframes screen-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.screen-in {
+  animation: screen-in 0.55s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+@keyframes breathe {
+  0%, 100% { opacity: 0.55; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes bob {
+  0%, 100% { transform: translate3d(0, -1.2vh, 0); }
+  50% { transform: translate3d(0, 1.2vh, 0); }
 }

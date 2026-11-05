@@ -284,11 +284,28 @@ export class YouTubeController extends EventEmitter {
   private attach(): void {
     const win = this.getWindow();
     if (!win || !this.view || this.attached) return;
-    if (!win.contentView.children.includes(this.view)) win.contentView.addChildView(this.view);
-    this.layout();
+    this.attached = true;
+    // YouTube comes up out of the dark splash instead of cutting in: the page is made transparent
+    // (over the view's black) before it is laid on top, then fades in
+    const view = this.view;
+    const show = () => {
+      if (this.view !== view || !this.attached) return;
+      if (!win.contentView.children.includes(view)) win.contentView.addChildView(view);
+      this.layout();
+      void view.webContents
+        .executeJavaScript(
+          "(()=>{const d=document.documentElement;d.style.transition='opacity .55s cubic-bezier(.2,.8,.2,1)';requestAnimationFrame(()=>requestAnimationFrame(()=>{d.style.opacity='1';setTimeout(()=>{d.style.transition='';d.style.opacity='';},700)}))})()",
+          false,
+        )
+        .catch(() => undefined);
+    };
+    if (win.contentView.children.includes(view)) show();
+    else
+      void Promise.race([view.webContents.executeJavaScript("document.documentElement.style.opacity='0'", false), new Promise((r) => setTimeout(r, 300))])
+        .catch(() => undefined)
+        .then(show);
     win.off('resize', this.layout);
     win.on('resize', this.layout);
-    this.attached = true;
     if (!win.isFocused()) win.focus();
     this.view.webContents.focus();
     this.emit('attached');

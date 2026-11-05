@@ -213,9 +213,19 @@ function Loading({ error, onRetry }: { error: string | null; onRetry?: () => voi
         )}
       </div>
     );
+  // the shape of what is coming, not a spinner
   return (
-    <div className="flex justify-center py-12 text-fg-muted">
-      <Spinner size={22} />
+    <div className="grid gap-x-3 gap-y-5 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true" aria-label="Загрузка">
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <div key={i} className="flex gap-3 sm:flex-col" style={{ opacity: 1 - i * 0.12 }}>
+          <div className="skeleton aspect-video w-40 shrink-0 rounded-xl sm:w-full" />
+          <div className="flex-1 space-y-2 pt-1">
+            <div className="skeleton h-3.5 w-11/12 rounded-full" />
+            <div className="skeleton h-3.5 w-2/3 rounded-full" />
+            <div className="skeleton h-2.5 w-1/3 rounded-full" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
