@@ -33,3 +33,6 @@ release/
 # shipped inside the TV installer (built by apps/android-helper/build.sh)
 !apps/tv-client/resources/tvbox-helper.apk
 !apps/tv-client/build/
+
+# website (own private repo, nested)
+site/

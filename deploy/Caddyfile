@@ -2,3 +2,16 @@
 	encode zstd gzip
 	reverse_proxy backend:3000
 }
+
+# TVBox website: plain static files, uploaded by site/deploy-site.ps1 to /opt/tvbox/site-www
+{$SITE_DOMAIN:tvbox.nemnogovova.com} {
+	encode zstd gzip
+	root * /srv/site
+	file_server
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	@static path /assets/* /fonts/* /favicon.svg
+	header @static Cache-Control "public, max-age=604800"
+}
