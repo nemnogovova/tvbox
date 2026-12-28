@@ -28,6 +28,7 @@ export const Events = {
   LIBRARY_RESCAN: 'library:rescan', // remote -> tv (ack)
 
   // ---- torrents ----
+  TORRENT_PREPARE: 'torrent:prepare',
   TORRENT_ADD: 'torrent:add', // remote -> tv (ack)
   TORRENT_REMOVE: 'torrent:remove', // remote -> tv (ack)
   TORRENTS: 'torrents', // tv -> remotes (full list)
@@ -160,6 +161,7 @@ export const TV_REQUEST_EVENTS = [
   Events.TMDB_SEARCH,
   Events.MEDIA_APPLY_TMDB,
   Events.LIBRARY_RESCAN,
+  Events.TORRENT_PREPARE,
   Events.TORRENT_ADD,
   Events.TORRENT_REMOVE,
   Events.FS_LIST,

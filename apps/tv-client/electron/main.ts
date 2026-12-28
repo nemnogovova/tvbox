@@ -95,7 +95,7 @@ async function main(): Promise<void> {
   const torrents = new TorrentEngine(db, () => {
     fs.mkdirSync(config.value.downloadDir, { recursive: true });
     return config.value.downloadDir;
-  });
+  }, path.join(dataDir(), 'prepared'));
   const library = new Library(db, tmdb, () => [...config.value.mediaDirs, config.value.downloadDir]);
   const rendererDir = path.join(__dirname, '..', 'dist');
   const server: MediaServer = await startMediaServer(torrents, fs.existsSync(rendererDir) ? rendererDir : null, 8765);
@@ -613,6 +613,12 @@ async function main(): Promise<void> {
     }
     toast(play ? 'Торрент запущен — начнём показ, когда загрузится начало' : 'Торрент добавлен в загрузки', 'info');
     return ok({ id });
+  });
+  conn.handle(Events.TORRENT_PREPARE, (p) => {
+    const id = String(p.torrentId || '');
+    if (!torrents.has(id) || typeof p.enable !== 'boolean') return { ok: false, error: 'bad_torrent' };
+    torrents.preparation?.set(id, p.enable);
+    return { ok: true };
   });
   conn.handle(Events.TORRENT_REMOVE, (p) => {
     const id = String(p.torrentId || '');

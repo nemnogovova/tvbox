@@ -206,6 +206,8 @@ export interface TorrentFileInfo {
   length: number;
   progress: number;
   playable: boolean;
+  preparation?: 'waiting' | 'queued' | 'encoding' | 'ready' | 'failed';
+  preparedPercent?: number;
 }
 
 export interface TorrentInfo {

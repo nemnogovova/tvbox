@@ -52,6 +52,7 @@ export const CATEGORY_BY_EVENT: Record<string, CommandCategory> = {
   [Events.MEDIA_DELETE]: 'library-edit',
   [Events.MEDIA_APPLY_TMDB]: 'library-edit',
   [Events.LIBRARY_RESCAN]: 'library-edit',
+  [Events.TORRENT_PREPARE]: 'torrent',
   [Events.TORRENT_ADD]: 'torrent',
   [Events.TORRENT_REMOVE]: 'torrent',
   [Events.FS_LIST]: 'fs',

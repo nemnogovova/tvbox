@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, CheckCircle2, Download, FileUp, Magnet, Play, Plus, Trash2, Users } from 'lucide-react';
-import { Events, formatBytes, formatDuration, formatSpeed, type TorrentInfo } from '@tvbox/shared';
+import { Events, mediaKindOfFile, formatBytes, formatDuration, formatSpeed, type TorrentInfo } from '@tvbox/shared';
 import { act, control, useStore } from '../store/store';
 import { sendTorrentFile } from '../lib/actions';
 import { Empty, Sheet, cx } from '../components/ui';
@@ -96,6 +96,13 @@ function TorrentCard({ t }: { t: TorrentInfo }) {
   const done = t.status === 'done';
   const playable = t.files.filter((f) => f.playable);
 
+  const videos = playable.filter(f => mediaKindOfFile(f.name) === 'video');
+  const ready = videos.filter(f => f.preparation === 'ready').length;
+  const active = videos.find(f => f.preparation === 'encoding');
+  const failed = videos.some(f => f.preparation === 'failed');
+  const requested = videos.some(f => f.preparation);
+  const prepare = (enable: boolean) => act(Events.TORRENT_PREPARE, { torrentId: t.id, enable });
+
   const watch = (fileIndex?: number) => {
     void control({ type: 'PLAY_SOURCE', request: { source: 'torrent', torrentId: t.id, fileIndex, title: t.name } });
     setPickFile(false);
@@ -165,6 +172,29 @@ function TorrentCard({ t }: { t: TorrentInfo }) {
         )}
       </div>
 
+      {videos.length > 0 && (
+        <div className="mt-3 border-t border-white/10 pt-3 text-xs">
+          <p className="font-semibold">
+            {!requested ? 'Видео тормозит при просмотре?' :
+              ready === videos.length ? 'Готово к быстрому просмотру' :
+              active ? 'Подготовка · ' + (active.preparedPercent ?? 0) + '% · ' + active.name :
+              failed ? 'Не удалось подготовить видео. Проверьте место на диске.' :
+              videos.some(f => f.preparation === 'queued') ? 'В очереди на подготовку' : 'Ждём загрузки видео'}
+          </p>
+          {requested && videos.length > 1 && <p className="mt-1">Готово {ready} из {videos.length}</p>}
+          {!requested && <p className="mt-1 leading-relaxed text-fg-dim">
+            TV Box подготовит {videos.length > 1 ? 'все серии по мере загрузки' : 'скачанное видео'} в фоне для этого устройства.
+            Копия до 1080p займёт дополнительное место. Оригинал сохранится.
+          </p>}
+          {(!requested || failed) && <button className="btn-soft mt-2 w-full py-2" onClick={() => prepare(true)}>
+            {failed ? 'Повторить' : 'Подготовить для плавного просмотра'}
+          </button>}
+          {requested && <button className="mt-2 py-2 text-fg-dim" onClick={() => prepare(false)}>
+            {ready === videos.length ? 'Удалить подготовленные копии' : ready ? 'Отменить и удалить копии' : 'Отменить подготовку'}
+          </button>}
+        </div>
+      )}
+
       <Sheet open={pickFile} onClose={() => setPickFile(false)} title="Какой файл смотреть?">
         <div className="flex flex-col gap-1">
           {playable.map((f) => (
@@ -173,7 +203,7 @@ function TorrentCard({ t }: { t: TorrentInfo }) {
               <span className="min-w-0 flex-1 truncate text-sm">{f.name}</span>
               <span className={cx('tabular shrink-0 text-xs', f.progress >= 1 ? 'text-ok' : 'text-fg-dim')}>
                 {/* 99.6 % is not "100 %": an episode is ready only when every piece of it is */}
-                {f.progress >= 1 ? 'готово' : `${Math.min(99.9, Math.floor(f.progress * 1000) / 10)}%`}
+                {f.preparation === 'ready' ? 'подготовлено' : f.progress >= 1 ? 'готово' : `${Math.min(99.9, Math.floor(f.progress * 1000) / 10)}%`}
               </span>
             </button>
           ))}

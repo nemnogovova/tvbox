@@ -1,3 +1,4 @@
+import { PreparationQueue } from './preparation';
 import { EventEmitter } from 'node:events';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import fs from 'node:fs';
@@ -90,11 +91,15 @@ export class TorrentEngine extends EventEmitter {
   private entries = new Map<string, Entry>();
   private updateTimer: NodeJS.Timeout | null = null;
 
+  readonly preparation?: PreparationQueue;
+
   constructor(
     private readonly db: TvDatabase,
     private readonly getDownloadDir: () => string,
+    cacheDir?: string,
   ) {
     super();
+    if (cacheDir) this.preparation = new PreparationQueue(db, this, cacheDir, () => this.scheduleUpdate());
   }
 
   // ------------------------------------------------------------------ playback comes first
@@ -178,6 +183,7 @@ export class TorrentEngine extends EventEmitter {
         if (input) this.start(entry, input);
       }
     }
+    this.preparation?.start();
     this.scheduleUpdate();
   }
 
@@ -330,6 +336,7 @@ export class TorrentEngine extends EventEmitter {
     const e = this.entries.get(id);
     const removedPaths: string[] = [];
     if (!e) return removedPaths;
+    this.preparation?.set(id, false);
     const savePath = e.row.savePath || this.getDownloadDir();
     const files = e.files;
     const finish = () => {
@@ -487,6 +494,7 @@ export class TorrentEngine extends EventEmitter {
         length: f.length,
         progress: done ? 1 : wf ? wf.progress : 0,
         playable: isPlayable(f.name),
+        ...this.preparation?.status(e.id, f.index),
       };
     });
     const size = live && t!.ready ? t!.length : e.files.reduce((s, f) => s + f.length, 0);
@@ -516,6 +524,7 @@ export class TorrentEngine extends EventEmitter {
   }
 
   destroy(): Promise<void> {
+    this.preparation?.stop();
     return new Promise((resolve) => {
       if (!this.client) return resolve();
       this.client.destroy(() => resolve());

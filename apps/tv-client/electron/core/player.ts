@@ -856,9 +856,13 @@ export class PlayerController extends EventEmitter {
       return { key, kind: 'image', source, url: directUrl, title, mediaId: item?.id };
     }
 
+    const original = input;
+    const prepared = !isHttp && this.d.torrents.preparation?.lookup(input);
+    if (prepared) input = prepared;
     const info = await probe(input, isHttp ? 45000 : 20000);
     this.probeInfo = info;
-    const decision = decidePlayback(info, filePath);
+    const decision = decidePlayback(info, prepared || filePath);
+    const subtitleInfo = prepared ? await probe(original, 20000) : info;
     this.stalls = 0;
     this.resumeTries = 0;
     console.log(
@@ -872,12 +876,12 @@ export class PlayerController extends EventEmitter {
 
     // Subtitles: embedded text tracks + external .srt/.vtt files next to the video
     const subtitles: SubtitleTrack[] = [];
-    for (const s of info?.subtitles || []) {
-      subtitles.push({ id: `e${s.index}`, label: trackLabel(s, s.index), url: this.d.server.subsUrl(input, { sub: s.index }) });
+    for (const s of subtitleInfo?.subtitles || []) {
+      subtitles.push({ id: `e${s.index}`, label: trackLabel(s, s.index), url: this.d.server.subsUrl(original, { sub: s.index }) });
     }
     if (!isHttp) {
-      for (const [i, ext] of findExternalSubtitles(input).entries()) {
-        subtitles.push({ id: `x${i}`, label: subtitleFileLabel(ext.label), url: this.d.server.subsUrl(input, { ext: ext.path }) });
+      for (const [i, ext] of findExternalSubtitles(original).entries()) {
+        subtitles.push({ id: `x${i}`, label: subtitleFileLabel(ext.label), url: this.d.server.subsUrl(original, { ext: ext.path }) });
       }
     }
 
@@ -890,7 +894,7 @@ export class PlayerController extends EventEmitter {
       poster: item?.poster || meta?.poster,
       backdrop: item?.backdrop || meta?.backdrop,
       mediaId: item?.id,
-      url: decision.direct ? directUrl : undefined,
+      url: decision.direct ? (prepared ? this.d.server.fileUrl(prepared) : directUrl) : undefined,
       transcode: decision.direct ? undefined : transcode,
       fallback: decision.direct ? (decision.copyVideo && vcodec !== 'hevc' ? transcode : fallback) : decision.copyVideo ? fallback : undefined,
       duration: info?.duration || item?.duration,
