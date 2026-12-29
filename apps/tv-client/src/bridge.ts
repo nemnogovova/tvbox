@@ -93,6 +93,7 @@ export interface TvStatus {
   tvName: string;
   pairing: { code: string; url: string; expiresAt: number } | null;
   paired: boolean;
+  moving?: boolean;
   error?: string;
   /** no internet server: this computer serves the remote to the home network */
   local?: boolean;
@@ -142,6 +143,7 @@ export interface HomeFeed {
 }
 
 export interface TvBridge {
+  moveScreen: (move: boolean) => Promise<void>;
   getStatus: () => Promise<TvStatus>;
   getCatalog: () => Promise<MediaItem[]>;
   getIdle: () => Promise<IdleSettings>;

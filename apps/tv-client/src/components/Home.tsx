@@ -145,7 +145,7 @@ export function Home({ idle, catalog, status, party }: { idle: IdleSettings; cat
       {/* top: the remote on the left, time and weather on the right */}
       <div className="absolute inset-x-[3.4vw] top-[4.6vh] z-20 flex items-start justify-between">
         <div className="flex items-start gap-[1.2vw]">
-          {on('qr') && (party ? <JukeboxQr party={party} /> : status.publicUrl ? <RemoteQr url={status.publicUrl} big={!groups.length} /> : null)}
+          {on('qr') && (party ? <JukeboxQr party={party} /> : status.publicUrl ? <RemoteQr code={status.pairing?.code} url={status.pairing?.url || status.publicUrl} big={!groups.length} /> : null)}
           {extras.map((w) => (
             <div key={w.id} className="h-[8.5rem] w-[18rem] overflow-hidden rounded-[1.4rem] bg-white/[0.06] backdrop-blur-xl">
               {w.type === 'api' ? <ApiWidget w={w} /> : <CustomWidget w={w} />}
@@ -512,7 +512,7 @@ function useQr(url: string): string {
   return img;
 }
 
-function RemoteQr({ url, big }: { url: string; big: boolean }) {
+function RemoteQr({ url, big, code }: { url: string; big: boolean; code?: string }) {
   const img = useQr(url);
   let host = url;
   try {
@@ -525,8 +525,12 @@ function RemoteQr({ url, big }: { url: string; big: boolean }) {
     <div className="flex items-center gap-[1rem] rounded-[1.4rem] bg-ink-950/45 p-[0.7rem] pr-[1.3rem] backdrop-blur-xl" style={{ animation: 'fade-in 1.2s ease both' }}>
       <img src={img} alt="" className={`${big ? 'h-[9rem] w-[9rem]' : 'h-[5.6rem] w-[5.6rem]'} rounded-[0.8rem]`} />
       <div className="text-[1rem] leading-snug">
-        <div className="font-semibold">Пульт на телефоне</div>
-        <div className="text-fg-dim">{host}</div>
+        <div className="font-semibold">{code ? 'Выбрать этот ТВ' : 'Открыть веб-пульт'}</div>
+        {code ? <>
+          <div className="my-1 font-mono text-[1.6rem] font-bold tracking-[0.16em]">{code}</div>
+          <div className="text-[0.9rem] text-fg-muted">Пульт → «Добавить телевизор»</div>
+          <button onClick={() => void window.tvbox.moveScreen(true)} className="mt-2 rounded-full bg-white/10 px-3 py-1.5 text-[0.9rem] hover:bg-white/20">Перенести в другой дом</button>
+        </> : <div className="text-fg-dim">{host}</div>}
       </div>
     </div>
   );

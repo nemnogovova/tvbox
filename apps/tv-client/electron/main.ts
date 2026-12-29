@@ -87,6 +87,7 @@ function send(channel: string, payload?: unknown): void {
 
 async function main(): Promise<void> {
   await app.whenReady();
+  if (process.platform === 'win32') app.setAppUserModelId('com.nemnogovova.tvbox');
   console.log(`[tv] TVBox ${app.getVersion()} starting (${process.platform}, Electron ${process.versions.electron})`);
 
   const config = new ConfigStore();
@@ -146,6 +147,7 @@ async function main(): Promise<void> {
     else if (!want && direct.running) await direct.stop();
     offerDirect();
   };
+  conn.on('identity', () => direct.revoke());
   conn.on('online', offerDirect);
   void applyDirect();
   const youtube = new YouTubeController(() => win, db);
@@ -1056,6 +1058,9 @@ async function main(): Promise<void> {
   }
 
   // ------------------------------------------------------------------ renderer IPC
+  ipcMain.handle('tv:move', (e, move) => {
+    if (e.sender === win?.webContents) conn.moveScreen(move === true);
+  });
   ipcMain.handle('tv:status', () => conn.status());
   ipcMain.on('tv:launch-cancel', () => {
     covering = false;
@@ -1137,6 +1142,7 @@ async function main(): Promise<void> {
     const { display, fullscreen } = placement();
     const bounds = fullscreen ? display.bounds : windowBounds(display);
     win = new BrowserWindow({
+      icon: path.join(__dirname, '..', 'build', 'icon.png'),
       x: bounds.x,
       y: bounds.y,
       width: bounds.width,

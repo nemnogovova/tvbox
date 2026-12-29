@@ -34,6 +34,7 @@ export default function App() {
   const joinMatch = /^\/join\/?([A-Za-z0-9-]*)/.exec(path);
   const partyMatch = /^\/party\/([A-Za-z0-9-]+)/.exec(path);
   const user = useStore((s) => s.user);
+  const tvId = useStore((s) => s.presence.tvId);
 
   let body;
   // guests of the jukebox: no account, nothing but the queue
@@ -57,7 +58,7 @@ export default function App() {
   // (a server older than homes sends no homeId at all — then there is just its one TV)
   else if (user?.homeId === null) body = <NoHomeScreen />;
   // another home is a different TV: everything starts fresh
-  else body = <Main key={user?.homeId || 'tv'} />;
+  else body = <Main key={JSON.stringify([user?.homeId, tvId])} />;
 
   return (
     <>

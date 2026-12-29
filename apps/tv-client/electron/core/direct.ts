@@ -51,7 +51,13 @@ const ALLOWED = new Set<string>([...TV_REQUEST_EVENTS, ...TV_STREAM_EVENTS]);
 
 export class DirectServer {
   /** a fresh key every start: tickets of an earlier run stop working */
-  readonly key = crypto.randomBytes(32).toString('hex');
+  private secret = crypto.randomBytes(32).toString('hex');
+  get key() { return this.secret; }
+
+  revoke() {
+    this.secret = crypto.randomBytes(32).toString('hex');
+    this.io?.disconnectSockets(true);
+  }
   private io: Server | null = null;
   private http: http.Server | null = null;
   port = 0;

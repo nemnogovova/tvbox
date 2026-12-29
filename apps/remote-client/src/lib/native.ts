@@ -22,7 +22,7 @@ interface TvboxNativePlugin {
   openExternal(options: { url: string }): Promise<void>;
   setVolumeKeysEnabled(options: { enabled: boolean }): Promise<void>;
   consumePending(): Promise<{ items: IncomingLinkEvent[] }>;
-  startRemoteService(options: { server: string; token: string }): Promise<void>;
+  startRemoteService(options: { server: string; token: string; tvId?: string }): Promise<void>;
   stopRemoteService(): Promise<void>;
   getAppInfo(): Promise<{ version: string; build?: number }>;
 }
@@ -91,10 +91,10 @@ export async function openExternal(url: string): Promise<void> {
 }
 
 /** Android: notification + lock-screen controls + hardware volume keys while the app is in background. */
-export async function startBackgroundControl(server: string, token: string): Promise<void> {
+export async function startBackgroundControl(server: string, token: string, tvId?: string): Promise<void> {
   if (!isNative()) return;
   try {
-    await Native.startRemoteService({ server, token });
+    await Native.startRemoteService({ server, token, tvId });
   } catch {
     // older APK
   }

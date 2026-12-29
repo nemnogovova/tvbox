@@ -26,7 +26,7 @@ import {
   type DirectInfo,
   TV_REQUEST_EVENTS,
 } from '@tvbox/shared';
-import { getPref, getServerUrl, getToken, setServerUrl, setToken } from '../lib/config';
+import { getPref, setPref, getServerUrl, getToken, setServerUrl, setToken } from '../lib/config';
 import { isNative, startBackgroundControl, stopBackgroundControl } from '../lib/native';
 
 export type ToastKind = 'info' | 'success' | 'error' | 'warning';
@@ -136,6 +136,7 @@ const ERROR_TEXT: Record<string, string> = {
   not_found: 'Не найдено',
   offline: 'Нет связи с сервером',
   expired: 'Код устарел — попросите новый',
+  not_member: 'Этот ТВ в другом доме. На экране ТВ выберите «Перенести в другой дом» и введите новый код.',
   owner_only: 'Подключить телевизор можно только в свой дом',
   no_home: 'Сначала подключите телевизор или войдите в дом по приглашению',
   invite_invalid: 'Приглашение недействительно — попросите новую ссылку',
@@ -294,13 +295,13 @@ function authenticate(): void {
     set({ auth: 'anon' });
     return;
   }
-  socket.emit(Events.AUTH, { token }, (res: AuthResult) => {
+  socket.emit(Events.AUTH, { token, tvId: getPref('selectedTv', 'main') }, (res: AuthResult) => {
     if (res?.ok && res.user) {
       set({ auth: 'authed', user: res.user, authError: null, deniedEmail: null, kickedReason: null });
       pendingInvite = null;
       loadMusicSources();
       void setupDirect();
-      if (getPref('bgControl', true)) void startBackgroundControl(get().serverUrl, token);
+      if (getPref('bgControl', true)) void startBackgroundControl(get().serverUrl, token, get().presence.tvId);
     } else {
       if (res?.error && res.error !== 'missing_credentials') setToken(null);
       set({ auth: 'anon', user: null, authError: res?.error === 'not_allowed' || res?.error === 'pending_approval' ? res.error : null });
@@ -341,6 +342,11 @@ export function connect(): void {
 
   s.on(Events.SYNC, (p: SyncPayload) => {
     const prev = get().user;
+    const switched = get().presence.tvId !== p.presence.tvId || prev?.homeId !== p.user?.homeId;
+    if (switched) {
+      dropDirect();
+      setPref('selectedTv', p.presence.tvId || 'main');
+    }
     set({
       ...(p.user ? { user: p.user } : {}),
       presence: directLink() ? { ...(serverPresence = p.presence), tvConnected: true } : (serverPresence = p.presence),
@@ -355,7 +361,13 @@ export function connect(): void {
       party: p.party ?? null,
     });
     // another home: its TV has its own music servers
-    if (prev && p.user && p.user.homeId !== prev.homeId) loadMusicSources();
+    if (switched && prev) {
+      set({ musicSources: null });
+      loadMusicSources();
+      void setupDirect();
+      const token = getToken();
+      if (token && getPref('bgControl', true)) void startBackgroundControl(get().serverUrl, token, p.presence.tvId);
+    }
   });
   tvEvents(s);
   s.on(Events.PARTY, (p: PartyState | null) => set({ party: p || null }));

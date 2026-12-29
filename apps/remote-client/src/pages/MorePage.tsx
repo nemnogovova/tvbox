@@ -249,8 +249,8 @@ function SubPage({ page, parent, onBack, onOpenMusic }: { page: Page; parent: Pa
     case 'home':
       body = (
         <>
-          <HomeCard />
           <LinkDeviceCard />
+          <HomeCard />
         </>
       );
       break;

@@ -1,6 +1,6 @@
 {
   "name": "@tvbox/remote-client",
-  "version": "3.3.7",
+  "version": "3.3.8",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
   "dependencies": {
     "@capacitor/core": "^6.1.2",
     "@fontsource-variable/manrope": "^5.1.0",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.451.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

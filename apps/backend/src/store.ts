@@ -43,6 +43,7 @@ export interface Home {
   dictatorMode: boolean;
   /** Bumped to invalidate the TV token of this home ("unpair TV") */
   tvTokenVersion: number;
+  extraTvs?: { id: string; name: string }[];
   tvName?: string;
 }
 
@@ -481,6 +482,32 @@ export class JsonStore {
     const h = this.getHome(homeId);
     if (!h || h.dictatorMode === enabled) return;
     h.dictatorMode = enabled;
+    this.persist();
+  }
+
+  televisions(homeId: string) {
+    const h = this.getHome(homeId);
+    return [...(h?.tvName ? [{ id: 'main', name: h.tvName }] : []), ...(h?.extraTvs || [])];
+  }
+
+  addTv(homeId: string, name: string): string {
+    const h = this.getHome(homeId)!;
+    if (!h.tvName) {
+      this.setTvName(homeId, name);
+      return 'main';
+    }
+    const id = crypto.randomUUID();
+    (h.extraTvs ??= []).push({ id, name });
+    this.persist();
+    return id;
+  }
+
+  removeTv(homeId: string, id: string) {
+    const h = this.getHome(homeId)!;
+    if (id === 'main') {
+      h.tvName = undefined;
+      h.tvTokenVersion++;
+    } else h.extraTvs = h.extraTvs?.filter(t => t.id !== id);
     this.persist();
   }
 

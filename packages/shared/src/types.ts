@@ -7,6 +7,7 @@ import type { SkipSegment, SponsorSkipMode } from './sponsor';
 export type Role = 'owner' | 'guest' | 'device';
 
 export interface User {
+  tvId?: string;
   /** TVBox account id */
   id: string;
   /** Google e-mail ('' for login/password accounts) */
@@ -451,6 +452,8 @@ export interface FsListResult {
 // ---------------------------------------------------------------------------
 
 export interface PresenceInfo {
+  televisions?: { id: string; name: string; online: boolean }[];
+  tvId?: string;
   tvConnected: boolean;
   tvName?: string;
   tvVersion?: string;
@@ -458,6 +461,7 @@ export interface PresenceInfo {
 }
 
 export interface AuthPayload {
+  tvId?: string;
   /** Session token issued by the backend (preferred) */
   token?: string;
   /** Raw Google ID token (web sign-in, exchanged for a session) */
@@ -482,6 +486,7 @@ export interface AuthResult {
 export type LinkKind = 'tv' | 'remote';
 
 export interface LinkStartPayload {
+  move?: boolean;
   kind: LinkKind;
   name?: string;
 }
@@ -495,6 +500,7 @@ export interface LinkStartResult {
 }
 
 export interface LinkInfoResult {
+  existing?: boolean;
   ok: boolean;
   kind?: LinkKind;
   name?: string;

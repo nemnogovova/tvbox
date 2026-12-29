@@ -55,6 +55,7 @@ interface SocketData {
   isTv: boolean;
   /** The home this socket belongs to (null: a signed-in user without a home yet) */
   homeId: string | null;
+  route?: string;
   version?: string;
 }
 
@@ -62,6 +63,7 @@ type HubSocket = Socket & { data: SocketData };
 type AckFn = (res: unknown) => void;
 
 interface PendingLink {
+  move?: boolean;
   code: string;
   kind: LinkKind;
   name: string;
@@ -121,6 +123,8 @@ export interface Hub {
 }
 
 const LINK_TTL_MS = 10 * 60 * 1000;
+// Legacy TVs retain their home key. Additional screens have isolated state and socket rooms.
+export const routeOf = (home: string, tv = 'main') => tv === 'main' ? home : home + '/' + tv;
 const roomOf = (homeId: string) => `h:${homeId}`;
 
 export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
@@ -154,24 +158,33 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   };
 
   // ------------------------------------------------------------------ presence / admin views
+  const screens = (home: string) => store.televisions(home).map(t => ({
+    ...t, online: !!tvOf(routeOf(home, t.id)),
+  }));
   const presence = (homeId: string | null | undefined): PresenceInfo => {
     if (!homeId) return { tvConnected: false, remotes: [] };
+    const [home, tvId = 'main'] = homeId.split('/');
+    const televisions = screens(home);
     const seen = new Map<string, { name: string; role: User['role'] }>();
     for (const s of sockets()) {
       const u = s.data.user;
-      if (!u || s.data.isTv || s.data.homeId !== homeId) continue;
+      if (!u || s.data.isTv || s.data.route !== homeId) continue;
       seen.set(u.id, { name: u.name, role: u.role });
     }
     const tv = tvOf(homeId);
     return {
-      tvConnected: !!tv,
-      tvName: tv?.data.user?.name || store.getHome(homeId)?.tvName,
+      tvId, televisions, tvConnected: !!tv,
+      tvName: tv?.data.user?.name || televisions.find(t => t.id === tvId)?.name,
       tvVersion: tv?.data.version,
       remotes: Array.from(seen.values()),
     };
   };
   const broadcastPresence = (homeId: string | null | undefined) => {
-    if (homeId) io.to(roomOf(homeId)).emit(Events.PRESENCE, presence(homeId));
+    if (!homeId) return;
+    const home = homeId.split('/')[0];
+    for (const key of new Set([home, ...store.televisions(home).map(t => routeOf(home, t.id))])) {
+      io.to(roomOf(key)).emit(Events.PRESENCE, presence(key));
+    }
   };
 
   const memberSummaries = (homeId: string) => {
@@ -206,8 +219,8 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
           name: h.name,
           owners: h.members.filter((m) => m.role === 'owner').map((m) => store.getAccount(m.accountId)?.name || '?'),
           members: h.members.length,
-          tvName: h.tvName,
-          tvOnline: !!tvOf(h.id),
+          tvName: store.televisions(h.id).map(t => t.name).join(', ') || undefined,
+          tvOnline: screens(h.id).some(t => t.online),
           createdAt: h.createdAt,
         })),
       };
@@ -217,7 +230,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       accounts: [...(server?.pending || []), ...(owner ? members : [])],
       dictatorMode: !!home?.dictatorMode,
       registrationOpen: store.registration !== 'closed',
-      home: owner && home ? { id: home.id, name: home.name, inviteCode: home.inviteCode, inviteUrl: `${config.publicUrl}/join/${home.inviteCode}`, tvName: home.tvName } : null,
+      home: owner && home ? { id: home.id, name: home.name, inviteCode: home.inviteCode, inviteUrl: `${config.publicUrl}/join/${home.inviteCode}`, tvName: presence(s.data.route)?.tvName } : null,
       members,
       server,
     };
@@ -247,14 +260,36 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     if (tv) kick(tv, reason);
   }
 
+  function forgetHome(home: string) {
+    for (const key of runtimes.keys()) {
+      if (key === home || key.startsWith(home + '/')) {
+        kickTv(key, 'unpaired');
+        runtimes.delete(key);
+      }
+    }
+  }
+
+  function removeScreen(home: string, id: string, transferring = false) {
+    const key = routeOf(home, id);
+    if (!transferring) kickTv(key, 'unpaired');
+    store.removeTv(home, id);
+    runtimes.delete(key);
+    for (const s of sockets()) {
+      if (!s.data.isTv && s.data.user && s.data.route === key) attachRemote(s);
+    }
+    broadcastPresence(home);
+  }
+
   // ------------------------------------------------------------------ attaching sockets
-  function attachTv(socket: HubSocket, homeId: string) {
+  function attachTv(socket: HubSocket, home: string) {
+    const homeId = routeOf(home, socket.data.user?.tvId);
+    socket.data.route = homeId;
     const rt = runtime(homeId);
     if (rt.tv && rt.tv !== socket) kick(rt.tv, 'replaced');
     rt.tv = socket;
     socket.data.isTv = true;
-    socket.data.homeId = homeId;
-    if (socket.data.user?.name) store.setTvName(homeId, socket.data.user.name);
+    socket.data.homeId = home;
+    if (home === homeId && socket.data.user?.name) store.setTvName(homeId, socket.data.user.name);
     // the TV shows the party QR again after reconnecting
     socket.emit(Events.PARTY, rt.party);
     if (rt.party) void checkMusic(homeId);
@@ -294,12 +329,17 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   }
 
   /** (Re)join a remote to its user's current home and send it everything it needs. */
-  function attachRemote(socket: HubSocket) {
+  function attachRemote(socket: HubSocket, preferred?: string) {
     const user = socket.data.user!;
-    const prev = socket.data.homeId;
-    const homeId = user.homeId ?? null;
+    const prev = socket.data.route;
+    const home = user.homeId ?? null;
+    const options = home ? store.televisions(home) : [];
+    const choice = preferred ?? (home === socket.data.homeId ? prev?.split('/')[1] || 'main' : undefined);
+    const selected = options.find(t => t.id === choice) || options[0];
+    const homeId = home ? routeOf(home, selected?.id) : null;
+    socket.data.route = homeId || undefined;
     if (prev && prev !== homeId) socket.leave(roomOf(prev));
-    socket.data.homeId = homeId;
+    socket.data.homeId = home;
     if (homeId) socket.join(roomOf(homeId));
     const rt = homeId ? runtimes.get(homeId) : undefined;
     const sync: SyncPayload = {
@@ -345,14 +385,14 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     broadcastPresence(homeId);
   }
 
-  function relayToTv(user: User, evt: string, data: unknown, timeoutMs = tvTimeoutMs): Promise<Ack<unknown>> {
+  function relayToTv(user: User, evt: string, data: unknown, timeoutMs = tvTimeoutMs, route?: string): Promise<Ack<unknown>> {
     const home = store.getHome(user.homeId);
     if (!home) return Promise.resolve({ ok: false, error: 'no_home' });
     if (!canPerformEvent(user.role, evt, home.dictatorMode)) {
       const err = user.role === 'guest' && home.dictatorMode ? 'dictator_mode' : 'forbidden';
       return Promise.resolve({ ok: false, error: err });
     }
-    const tv = tvOf(home.id);
+    const tv = tvOf(route || routeOf(home.id, user.tvId || store.televisions(home.id)[0]?.id));
     if (!tv) return Promise.resolve({ ok: false, error: 'tv_offline' });
     const meta = { by: { id: user.id, name: user.name, email: user.email, role: user.role } };
     const body = data && typeof data === 'object' && !Array.isArray(data) ? { ...(data as object), _meta: meta } : { _meta: meta };
@@ -407,7 +447,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
           socket.data.user = out.user;
           socket.data.version = typeof p.version === 'string' ? p.version.slice(0, 32) : undefined;
           if (out.isTv) attachTv(socket, out.user.homeId!);
-          else attachRemote(socket);
+          else attachRemote(socket, p.tvId);
           result = { ok: true, user: out.user, isTv: out.isTv, token: out.token };
         }
       }
@@ -421,6 +461,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     // ------------------------------------------------------------- linking (QR pairing)
     socket.on(Events.LINK_START, (payload: LinkStartPayload, ack?: AckFn) => {
       pruneLinks();
+      if (socket.data.user && (!socket.data.isTv || payload?.kind !== 'tv' || tvOf(socket.data.route) !== socket)) return reply(ack, { ok: false, error: 'forbidden' });
       const kind: LinkKind = payload?.kind === 'tv' ? 'tv' : 'remote';
       const name = String(payload?.name || (kind === 'tv' ? 'Телевизор' : 'Устройство')).slice(0, 60);
       for (const [c, l] of links) if (l.socketId === socket.id) links.delete(c);
@@ -428,7 +469,8 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       let code = randomCode(6);
       while (links.has(code)) code = randomCode(6);
       const expiresAt = Date.now() + linkTtl;
-      links.set(code, { code, kind, name, socketId: socket.id, expiresAt });
+      links.set(code, { code, kind, name: socket.data.user?.name || name, socketId: socket.id, expiresAt,
+        move: socket.data.isTv && payload?.move === true });
       reply(ack, { ok: true, code, url: `${config.publicUrl}/link/${code}`, expiresAt } satisfies LinkStartResult);
     });
 
@@ -436,7 +478,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       pruneLinks();
       const l = links.get(normalizeLinkCode(payload?.code || ''));
       if (!l) return reply(ack, { ok: false, error: 'expired' } satisfies LinkInfoResult);
-      reply(ack, { ok: true, kind: l.kind, name: l.name } satisfies LinkInfoResult);
+      reply(ack, { ok: true, kind: l.kind, name: l.name, ...(io.sockets.sockets.get(l.socketId)?.data.isTv && !l.move ? { existing: true } : {}) } satisfies LinkInfoResult);
     });
 
     /**
@@ -444,7 +486,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
      * A TV joins one of the user's own homes (by default the current one, or a new one with
      * {homeId: 'new'}); a user without a home of their own gets a new home for it.
      */
-    socket.on(Events.LINK_APPROVE, (payload: { code?: string; homeId?: string }, ack?: AckFn) => {
+    socket.on(Events.LINK_APPROVE, (payload: { code?: string; homeId?: string; name?: string }, ack?: AckFn) => {
       pruneLinks();
       const user = freshUser();
       if (!user) return reply(ack, { ok: false, error: 'unauthorized' });
@@ -461,6 +503,20 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
         target.emit(Events.LINK_DONE, { token: auth.issueUserToken(user) });
         return reply(ack, { ok: true });
       }
+      if (target.data.user && !target.data.isTv) return reply(ack, { ok: false, error: 'expired' });
+      const previous = target.data.isTv ? target.data.homeId as string : undefined;
+      const oldId = target.data.user?.tvId || 'main';
+      if (previous && tvOf(routeOf(previous, oldId)) !== target) return reply(ack, { ok: false, error: 'expired' });
+      if (previous && !l.move) {
+        if (!store.memberRole(store.getHome(previous), user.id)) return reply(ack, { ok: false, error: 'not_member' });
+        links.delete(code);
+        store.updateAccount(user.id, { activeHomeId: previous });
+        refreshAccount(user.id);
+        attachRemote(socket, oldId);
+        broadcastPresence(previous);
+        target.emit(Events.LINK_DONE, { selected: true });
+        return reply(ack, { ok: true, data: { homeId: previous } });
+      }
       const owned = store.homesOf(user.id).filter((x) => x.role === 'owner');
       let homeId: string;
       if (payload?.homeId && payload.homeId !== 'new') {
@@ -473,17 +529,24 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
         homeId = owned.some((x) => x.home.id === user.homeId) ? user.homeId! : owned[0].home.id;
       }
       links.delete(code);
-      store.setTvName(homeId, l.name);
+      const base = String(payload?.name || '').trim().slice(0, 40) || l.name;
+      const taken = new Set(store.televisions(homeId).filter(t => previous !== homeId || t.id !== oldId).map(t => t.name));
+      let name = base;
+      for (let i = 2; taken.has(name); i++) name = base + ' ' + i;
+      if (previous) removeScreen(previous, oldId, true);
+      const tvId = store.addTv(homeId, name);
       store.updateAccount(user.id, { activeHomeId: homeId });
-      target.emit(Events.LINK_DONE, { token: auth.issueTvToken(homeId, l.name) });
+      target.emit(Events.LINK_DONE, { token: auth.issueTvToken(homeId, name, tvId) });
       reply(ack, { ok: true, data: { homeId } });
       refreshAccount(user.id);
+      attachRemote(socket, tvId);
+      broadcastPresence(homeId);
       broadcastAdmin();
     });
 
     // ------------------------------------------------------------- local-first: phone ↔ TV over the Wi-Fi
     socket.on(Events.DIRECT_OFFER, (p: { urls?: unknown; key?: unknown } | null) => {
-      const homeId = socket.data.homeId;
+      const homeId = socket.data.route;
       if (!socket.data.isTv || !homeId || tvOf(homeId) !== socket) return;
       const urls = (Array.isArray(p?.urls) ? p.urls : []).map(String).filter((u) => /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+:\d{2,5}$/.test(u)).slice(0, 4);
       const key = typeof p?.key === 'string' && /^[0-9a-f]{32,128}$/.test(p.key) ? p.key : '';
@@ -491,12 +554,12 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     });
     socket.on(Events.DIRECT_TICKET, (_d: unknown, ack?: AckFn) => {
       const user = freshUser();
-      const homeId = socket.data.homeId;
+      const homeId = socket.data.route;
       if (!user || socket.data.isTv || !homeId) return reply(ack, { ok: false, error: 'unauthorized' });
       const d = runtimes.get(homeId)?.direct;
       if (!d) return reply(ack, { ok: false, error: 'no_direct' });
       const exp = Date.now() + 2 * 3600_000;
-      const ticket = signDirectTicket(d.key, { u: user.id, n: user.name, r: user.role, h: homeId, d: !!store.getHome(homeId)?.dictatorMode, x: exp });
+      const ticket = signDirectTicket(d.key, { u: user.id, n: user.name, r: user.role, h: socket.data.homeId!, d: !!store.getHome(socket.data.homeId)?.dictatorMode, x: exp });
       reply(ack, { ok: true, data: { urls: d.urls, ticket, exp } satisfies DirectInfo });
     });
 
@@ -505,7 +568,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       socket.on(evt, async (data: unknown, ack?: AckFn) => {
         const user = socket.data.user;
         if (!user || socket.data.isTv) return reply(ack, { ok: false, error: 'unauthorized' } satisfies Ack);
-        reply(ack, await relayToTv(user, evt, data, evt === Events.MUSIC_SOURCE_ADD ? 40000 : tvTimeoutMs));
+        reply(ack, await relayToTv(user, evt, data, evt === Events.MUSIC_SOURCE_ADD ? 40000 : tvTimeoutMs, socket.data.route));
       });
     }
 
@@ -513,7 +576,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     for (const evt of TV_STREAM_EVENTS) {
       socket.on(evt, (data: unknown) => {
         const user = socket.data.user;
-        const tv = tvOf(socket.data.homeId);
+        const tv = tvOf(socket.data.route);
         if (!user || socket.data.isTv || !tv) return;
         if (!canPerformEvent(user.role, evt, !!store.getHome(socket.data.homeId)?.dictatorMode)) return;
         if (!data || typeof data !== 'object') return;
@@ -524,7 +587,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     // ------------------------------------------------------------- TV -> remotes broadcasts (its own home only)
     for (const evt of TV_BROADCAST_EVENTS) {
       socket.on(evt, (data: unknown) => {
-        const homeId = socket.data.homeId;
+        const homeId = socket.data.route;
         if (!socket.data.isTv || !homeId || tvOf(homeId) !== socket) return;
         const rt = runtime(homeId);
         if (evt === Events.PLAYER_STATE) rt.player = data as PlayerState;
@@ -545,14 +608,14 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
         if (!user || !msg || typeof msg !== 'object') return;
         if (socket.data.isTv) {
           const target = io.sockets.sockets.get(String(msg.to)) as HubSocket | undefined;
-          if (target?.data.user && !target.data.isTv && target.data.homeId === socket.data.homeId) target.emit(evt, { ...msg, from: 'tv' });
+          if (target?.data.user && !target.data.isTv && target.data.route === socket.data.route) target.emit(evt, { ...msg, from: 'tv' });
           return;
         }
         if (!canPerformEvent(user.role, evt, !!store.getHome(socket.data.homeId)?.dictatorMode)) {
           socket.emit(Events.ERROR, { code: 'forbidden', message: 'Трансляция запрещена' });
           return;
         }
-        const tv = tvOf(socket.data.homeId);
+        const tv = tvOf(socket.data.route);
         if (!tv) {
           socket.emit(Events.ERROR, { code: 'tv_offline', message: 'Телевизор не в сети' });
           return;
@@ -672,8 +735,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
         if (!deleted) return reply(ack, { ok: false, error: 'not_found' });
         kickAccount(id, 'removed');
         for (const h of homesDeleted) {
-          kickTv(h, 'unpaired');
-          runtimes.delete(h);
+          forgetHome(h);
         }
         for (const a of affected) if (a !== id) refreshAccount(a);
         return adminOk(ack);
@@ -711,10 +773,10 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       const me = homeOwner(Events.PARTY_SET, ack);
       if (!me) return;
       const on = Boolean(payload?.on);
-      const was = !!runtime(me.homeId).party;
-      const party = setParty(me.homeId, on);
+      const was = !!runtime(socket.data.route!).party;
+      const party = setParty(socket.data.route!, on);
       if (on !== was) {
-        io.to(roomOf(me.homeId)).emit(Events.TOAST, {
+        io.to(roomOf(socket.data.route!)).emit(Events.TOAST, {
           kind: 'info',
           message: on ? 'Гостевой джукбокс включён: QR-код — в углу телевизора' : 'Гостевой джукбокс выключен',
         });
@@ -725,8 +787,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     socket.on(Events.TV_UNPAIR, (_d: unknown, ack?: AckFn) => {
       const me = homeOwner(Events.TV_UNPAIR, ack);
       if (!me) return;
-      store.bumpTvTokenVersion(me.homeId);
-      kickTv(me.homeId, 'unpaired');
+      removeScreen(me.homeId, socket.data.route?.split('/')[1] || 'main');
       reply(ack, { ok: true });
     });
 
@@ -750,7 +811,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       if (!me) return;
       const home = store.getHome(me.homeId)!;
       const members = home.members.map((m) => m.accountId);
-      kickTv(home.id, 'unpaired');
+      forgetHome(home.id);
       store.deleteHome(home.id);
       runtimes.delete(home.id);
       for (const id of members) refreshAccount(id, id === me.user.id ? undefined : `Дом «${home.name}» удалён`);
@@ -759,6 +820,16 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     });
 
     // ------------------------------------------------------------- home: any member
+    socket.on(Events.TV_SWITCH, (payload: { tvId?: string }, ack?: AckFn) => {
+      const user = freshUser();
+      if (!user?.homeId || !store.televisions(user.homeId).some(t => t.id === payload?.tvId)) {
+        return reply(ack, { ok: false, error: 'not_found' });
+      }
+      attachRemote(socket, payload.tvId);
+      broadcastPresence(user.homeId);
+      reply(ack, { ok: true });
+    });
+
     socket.on(Events.HOME_SWITCH, (payload: { homeId?: string }, ack?: AckFn) => {
       const user = freshUser();
       if (!user) return reply(ack, { ok: false, error: 'unauthorized' });
@@ -802,10 +873,11 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     // ------------------------------------------------------------- disconnect
     socket.on('disconnect', () => {
       for (const [c, l] of links) if (l.socketId === socket.id) links.delete(c);
-      const homeId = socket.data.homeId;
+      const homeId = socket.data.route;
       if (homeId && socket.data.isTv && tvOf(homeId) === socket) {
         const rt = runtime(homeId);
         rt.tv = null;
+        rt.direct = null;
         rt.player = { ...EMPTY_PLAYER_STATE, updatedAt: Date.now() };
         io.to(roomOf(homeId)).emit(Events.PLAYER_STATE, rt.player);
         broadcastAdmin();
@@ -827,7 +899,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       if (c.length < 6) return null;
       for (const [homeId, rt] of runtimes) {
         if (rt.party?.code !== c) continue;
-        const home = store.getHome(homeId);
+        const home = store.getHome(homeId.split('/')[0]);
         if (!home) return null;
         return { homeId, homeName: home.name, party: rt.party, player: rt.player, tvOnline: !!rt.tv, music: rt.music };
       }

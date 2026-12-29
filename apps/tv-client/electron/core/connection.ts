@@ -14,6 +14,7 @@ type Handler = (data: Record<string, unknown>) => Promise<Ack<unknown>> | Ack<un
 export class Connection extends EventEmitter {
   private socket: Socket | null = null;
   private handlers = new Map<string, Handler>();
+  private moving = false;
   private pairTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   state: ConnState = 'connecting';
@@ -41,6 +42,7 @@ export class Connection extends EventEmitter {
       local: this.local,
       tvName: this.config.value.tvName,
       pairing: this.pairing,
+      moving: this.moving,
       paired: Boolean(this.config.value.token),
       error: this.error,
     };
@@ -109,6 +111,8 @@ export class Connection extends EventEmitter {
 
     s.on('connect', () => this.authenticate());
     s.on('disconnect', (reason) => {
+      this.moving = false;
+      this.pairing = null;
       if (this.state !== 'replaced') this.setState('offline');
       if (reason === 'io server disconnect' && this.state !== 'replaced') {
         this.retryTimer = setTimeout(() => s.connect(), 2000);
@@ -117,14 +121,19 @@ export class Connection extends EventEmitter {
     s.on('connect_error', () => {
       if (this.state !== 'pairing') this.setState('offline', 'Сервер недоступен');
     });
-    s.on(Events.LINK_DONE, (p: { token?: string }) => {
+    s.on(Events.LINK_DONE, (p: { token?: string; selected?: boolean }) => {
+      if (p.selected) return this.startPairing();
       if (!p?.token) return;
+      const wasPaired = !!this.config.value.token;
+      this.emit('identity');
       this.config.update({ token: p.token });
+      if (wasPaired) return this.start();
       this.pairing = null;
       this.authenticate();
     });
     s.on(Events.KICKED, (p: { reason?: string }) => {
       if (p?.reason === 'unpaired') {
+        this.emit('identity');
         this.config.update({ token: '' });
         setTimeout(() => this.socket?.connect(), 500);
       } else if (p?.reason === 'replaced') {
@@ -151,7 +160,9 @@ export class Connection extends EventEmitter {
         if (this.pairTimer) clearTimeout(this.pairTimer);
         this.setState('online');
         this.emit('online');
+        this.startPairing();
       } else if (res?.error === 'invalid_token' || res?.error === 'tv_unpaired' || (res?.ok && !res.isTv)) {
+        this.emit('identity');
         this.config.update({ token: '' });
         void this.startPairing();
       } else {
@@ -160,20 +171,31 @@ export class Connection extends EventEmitter {
     });
   }
 
+  moveScreen(move: boolean) {
+    if (!this.online) return;
+    this.moving = move;
+    this.pairing = null;
+    this.startPairing();
+    this.emit('status', this.status());
+  }
+
   private startPairing(): void {
     const s = this.socket;
     if (!s?.connected) return;
     if (this.pairTimer) clearTimeout(this.pairTimer);
-    s.emit(Events.LINK_START, { kind: 'tv', name: this.config.value.tvName }, (res: LinkStartResult) => {
+    const moving = this.moving;
+    s.emit(Events.LINK_START, { kind: 'tv', name: this.config.value.tvName, move: this.moving }, (res: LinkStartResult) => {
+      if (s !== this.socket || moving !== this.moving) return;
       if (!res?.ok || !res.code || !res.url) {
-        this.setState('offline', 'Не удалось получить код подключения');
+        if (!this.online) this.setState('offline', 'Не удалось получить код подключения');
         this.pairTimer = setTimeout(() => this.startPairing(), 10000);
         return;
       }
       this.pairing = { code: res.code, url: res.url, expiresAt: res.expiresAt || Date.now() + 600000 };
-      this.setState('pairing');
+      if (this.online) this.emit('status', this.status());
+      else this.setState('pairing');
       // refresh the code shortly before it expires
-      this.pairTimer = setTimeout(() => this.startPairing(), Math.max(30000, this.pairing.expiresAt - Date.now() - 30000));
+      this.pairTimer = setTimeout(() => this.moving ? this.moveScreen(false) : this.startPairing(), Math.max(30000, this.pairing.expiresAt - Date.now() - 30000));
     });
   }
 
@@ -213,6 +235,7 @@ export class Connection extends EventEmitter {
   }
 
   stop(): void {
+    this.moving = false;
     if (this.pairTimer) clearTimeout(this.pairTimer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.pairing = null;

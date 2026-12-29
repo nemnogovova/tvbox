@@ -307,10 +307,10 @@ export function HomeCard() {
             onClick={async () => {
               if (confirm !== 'delete') return setConfirm('delete');
               setConfirm(null);
-              await act(Events.HOME_DELETE, {}, 'Дом удалён, телевизор отвязан');
+              await act(Events.HOME_DELETE, {}, 'Дом удалён, телевизоры отвязаны');
             }}
           >
-            <Trash2 size={14} /> {confirm === 'delete' ? 'Удалить дом и отвязать ТВ?' : 'Удалить дом'}
+            <Trash2 size={14} /> {confirm === 'delete' ? 'Удалить дом и отвязать все ТВ?' : 'Удалить дом'}
           </button>
         )}
       </div>

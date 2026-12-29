@@ -63,7 +63,9 @@ export function installBackHandling(native: boolean): void {
     if (!(history.state && history.state.tvboxBack)) history.pushState({ ...(history.state || {}), tvboxBack: true }, '');
   };
   arm();
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', (event) => {
+    // In-app navigation announces a new route. Only browser history traversal is Back.
+    if (!event.isTrusted) return;
     if (goBack()) arm();
     else history.back();
   });

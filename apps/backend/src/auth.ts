@@ -109,10 +109,10 @@ export class AuthService {
     return signToken({ k: 'user', sub: user.id, name: user.name, email: '', iat: Date.now() }, this.config.sessionSecret);
   }
 
-  /** A TV token belongs to one home; unpairing the home invalidates it. */
-  issueTvToken(homeId: string, name: string): string {
+  /** The original slot uses its version counter. Additional screens have non-reused IDs. */
+  issueTvToken(homeId: string, name: string, device = 'main'): string {
     const v = this.store.getHome(homeId)?.tvTokenVersion ?? 1;
-    return signToken({ k: 'tv', h: homeId, v, name, iat: Date.now() }, this.config.sessionSecret);
+    return signToken({ k: 'tv', h: homeId, device, v, name, iat: Date.now() }, this.config.sessionSecret);
   }
 
   accountInfo(id: string): AccountInfo | null {
@@ -238,8 +238,10 @@ export class AuthService {
       // tokens issued before homes existed belong to the migrated home
       const homeId = claims.h || this.store.legacyHomeId;
       const home = this.store.getHome(homeId);
-      if (!home || claims.v !== home.tvTokenVersion) return { ok: false, error: 'tv_unpaired' };
-      return { ok: true, isTv: true, user: this.tvUser(home.id, claims.name) };
+      const tvId = claims.device || 'main';
+      const extra = home?.extraTvs?.find(t => t.id === tvId);
+      if (!home || (tvId === 'main' ? claims.v !== home.tvTokenVersion : !extra)) return { ok: false, error: 'tv_unpaired' };
+      return { ok: true, isTv: true, user: { ...this.tvUser(home.id, extra?.name || claims.name), tvId } };
     }
     let a = this.store.getAccount(claims.sub);
     if (!a && claims.email) {

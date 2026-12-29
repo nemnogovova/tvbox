@@ -464,6 +464,66 @@ describe('homes: isolated TVs on one server', () => {
     return { bob: bob.s, bobHome: after.user!.homeId!, tv };
   }
 
+  it('isolates two screens, selects by QR, refuses outsiders and unpairs only the selected TV', async () => {
+    const a = await pairedTv();
+    const { s: first } = await remote('g-owner');
+    const { s: second } = await remote('g-owner');
+    const b = await pairedTv(second, { homeId, name: 'Bedroom' });
+    const seen: string[] = [];
+    for (const [tv, label] of [[a, 'A'], [b, 'B']] as const) {
+      tv.on(Events.CONTROL, (_, ack) => { seen.push(label); ack({ ok: true }); });
+    }
+    await emitAck(first, Events.CONTROL, {});
+    await emitAck(second, Events.CONTROL, {});
+    expect(seen).toEqual(['A', 'B']);
+    const state = next<PlayerState>(second, Events.PLAYER_STATE);
+    b.emit(Events.PLAYER_STATE, { title: 'Only B' });
+    expect((await state).title).toBe('Only B');
+    const list = srv.hub.presence(homeId).televisions!;
+    expect(list.map(t => t.online)).toEqual([true, true]);
+    expect(list[1].name).toBe('Bedroom');
+    const code = (await emitAck<LinkStartResult>(b, Events.LINK_START, { kind: 'tv' })).code;
+    const outsider = (await remote('g-stranger')).s;
+    expect(await emitAck(outsider, Events.LINK_APPROVE, { code })).toMatchObject({ ok: false });
+    expect(await emitAck(outsider, Events.TV_SWITCH, { tvId: list[1].id })).toMatchObject({ ok: false });
+    expect(await emitAck(first, Events.LINK_APPROVE, { code })).toMatchObject({ ok: true });
+    await emitAck(first, Events.CONTROL, {});
+    expect(seen.pop()).toBe('B');
+    const sync = next<SyncPayload>(first, Events.SYNC);
+    await emitAck(first, Events.TV_SWITCH, { tvId: 'main' });
+    expect((await sync).player.title).not.toBe('Only B');
+    const kicked = next<{reason: string}>(b, Events.KICKED);
+    await emitAck(second, Events.TV_UNPAIR, {});
+    expect((await kicked).reason).toBe('unpaired');
+    await emitAck(first, Events.CONTROL, {});
+    expect(seen.pop()).toBe('A');
+    expect(srv.hub.presence(homeId).televisions).toHaveLength(1);
+  });
+
+  it('cancels a transfer by rotating the code and moves only the chosen screen on confirmation', async () => {
+    const a = await pairedTv();
+    const old = srv.auth.issueTvToken(homeId, 'Living room');
+    const second = await pairedTv('g-owner', { homeId, name: 'Kitchen' });
+    const { bob, bobHome } = await bobsHome();
+    const start = (move: boolean) => emitAck<LinkStartResult>(a, Events.LINK_START, { kind: 'tv', move });
+    const cancelled = await start(true);
+    await start(false);
+    expect(await emitAck(bob, Events.LINK_APPROVE, { code: cancelled.code })).toMatchObject({ ok: false });
+    const transfer = await start(true);
+    const done = next<{ token: string }>(a, Events.LINK_DONE);
+    expect(await emitAck(bob, Events.LINK_APPROVE, { code: transfer.code, homeId: bobHome })).toMatchObject({ ok: true });
+    expect(srv.auth.verifySession(old)).toMatchObject({ ok: false });
+    const token = (await done).token;
+    a.disconnect();
+    expect(await emitAck(connect(), Events.AUTH, { token })).toMatchObject({ ok: true, user: { homeId: bobHome } });
+    expect(srv.hub.presence(bobHome).televisions).toHaveLength(2);
+    const owner = await remote('g-owner');
+    expect(owner.sync.presence).toMatchObject({ tvName: 'Kitchen', tvConnected: true });
+    second.on(Events.CONTROL, (_, ack) => ack({ ok: true }));
+    expect(await emitAck(owner.s, Events.CONTROL, {})).toMatchObject({ ok: true });
+    expect(await emitAck(bob, Events.LINK_APPROVE, { code: transfer.code })).toMatchObject({ ok: false });
+  });
+
   it('commands, state and presence never cross homes', async () => {
     const tvA = await pairedTv();
     const { bob, bobHome, tv: tvB } = await bobsHome();

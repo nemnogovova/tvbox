@@ -5,7 +5,8 @@ import { act, isOwner, serverOutdated, useStore } from '../store/store';
 import { APP_VERSION, newerVersion } from '../lib/releases';
 import { useCast } from '../store/cast';
 import { Logo } from './AuthScreen';
-import { TvStatusPill, cx } from './ui';
+import { ScreenPicker } from './ScreenPicker';
+import { cx } from './ui';
 
 import type { Tab } from '../store/nav';
 
@@ -124,7 +125,7 @@ export function Shell({
             </button>
           ))}
           <div className="mt-auto px-3">
-            <TvStatusPill />
+            <ScreenPicker />
             {user && <div className="mt-3 truncate text-xs text-fg-dim">{user.username ? `@${user.username}` : user.email || user.name}</div>}
           </div>
         </nav>
@@ -150,7 +151,7 @@ export function Shell({
       >
         <Logo size={28} />
         <span className="min-w-0 flex-1 truncate text-base font-extrabold">{tab === 'remote' ? 'TVBox' : title || current?.label}</span>
-        <TvStatusPill />
+        <ScreenPicker />
       </header>
       <main ref={mainRef} onScroll={onScroll} className="flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto max-w-2xl px-4 pb-28 pt-4">

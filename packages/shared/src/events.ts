@@ -99,6 +99,7 @@ export const Events = {
   REGISTRATION_SET: 'registration:set', // server admin -> server ({mode} or legacy {open})
 
   // ---- homes (one TV + its people; homes never see each other) ----
+  TV_SWITCH: 'tv:switch',
   HOME_SWITCH: 'home:switch', // member -> server ({homeId})
   HOME_JOIN: 'home:join', // user -> server ({code}) joins by an invitation
   HOME_LEAVE: 'home:leave', // member -> server ({homeId?})

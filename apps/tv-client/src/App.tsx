@@ -124,7 +124,7 @@ export default function App() {
   let screen;
   if (cast.active) screen = <CastView cast={cast} />;
   else if (target) screen = <Player target={target} />;
-  else if (status.conn === 'pairing' || (!status.paired && status.conn !== 'online')) screen = <Pairing status={status} />;
+  else if (status.moving || status.conn === 'pairing' || (!status.paired && status.conn !== 'online')) screen = <Pairing status={status} />;
   else if (saver && idle.screensaver !== 'off')
     screen = (
       // the screensaver fades in instead of cutting in

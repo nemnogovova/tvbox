@@ -1,20 +1,23 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, MonitorSmartphone, Tv, XCircle } from 'lucide-react';
+import { CheckCircle2, MonitorSmartphone, Monitor, XCircle } from 'lucide-react';
 import { Events, normalizeLinkCode, type LinkInfoResult } from '@tvbox/shared';
 import { errorText, request, useStore } from '../store/store';
 import { AuthScreen, Backdrop } from './AuthScreen';
+import { useBack } from '../lib/back';
 import { Spinner } from './ui';
 
 export function navigate(path: string): void {
-  window.history.pushState({}, '', path);
+  window.history.replaceState(window.history.state, '', path);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
 export function LinkPage({ initialCode }: { initialCode: string }) {
+  useBack(true, () => navigate('/'));
   const auth = useStore((s) => s.auth);
   const conn = useStore((s) => s.conn);
   const user = useStore((s) => s.user);
   const [code, setCode] = useState(normalizeLinkCode(initialCode));
+  const [name, setName] = useState('');
   const [input, setInput] = useState('');
   const [info, setInfo] = useState<LinkInfoResult | null>(null);
   const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle');
@@ -27,7 +30,11 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
   useEffect(() => {
     if (auth !== 'authed' || conn !== 'online' || !code) return;
     setInfo(null);
-    void request<never>(Events.LINK_INFO, { code }).then((r) => setInfo(r as unknown as LinkInfoResult));
+    let active = true;
+    void request<never>(Events.LINK_INFO, { code }).then(r => {
+      if (active) setInfo(r as unknown as LinkInfoResult);
+    });
+    return () => { active = false; };
   }, [auth, conn, code]);
 
   if (auth !== 'authed') {
@@ -41,7 +48,7 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
 
   const approve = async () => {
     setState('busy');
-    const r = await request(Events.LINK_APPROVE, info?.kind === 'tv' ? { code, homeId: homeChoice } : { code });
+    const r = await request(Events.LINK_APPROVE, info?.kind === 'tv' ? { code, homeId: homeChoice, name: name.trim() } : { code });
     if (r.ok) setState('done');
     else {
       setState('error');
@@ -52,9 +59,9 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
   const isTv = info?.kind === 'tv';
 
   return (
-    <div className="relative flex min-h-full items-center justify-center px-6 py-12">
+    <div className="relative flex h-full items-start justify-center overflow-y-auto px-5 py-6">
       <Backdrop />
-      <div className="panel relative w-full max-w-sm animate-rise p-7 text-center">
+      <div className="panel relative my-auto w-full max-w-sm animate-rise p-6 text-center">
         {!code ? (
           <form
             onSubmit={(e) => {
@@ -81,7 +88,7 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
             <CheckCircle2 size={52} className="mx-auto text-ok" />
             <h1 className="mt-4 text-xl font-extrabold">Готово!</h1>
             <p className="mt-2 text-sm text-fg-muted">
-              {isTv ? 'Телевизор подключён. Можно вернуться к нему.' : 'Устройство вошло в ваш аккаунт. Вернитесь в приложение.'}
+              {isTv ? 'Телевизор выбран. Теперь можно управлять им с этого телефона.' : 'Устройство вошло в ваш аккаунт. Вернитесь в приложение.'}
             </p>
             <button className="btn-soft mt-6 w-full" onClick={() => navigate('/')}>
               Открыть пульт
@@ -103,11 +110,11 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
         ) : (
           <>
             <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-ember/15 text-ember">
-              {isTv ? <Tv size={38} /> : <MonitorSmartphone size={38} />}
+              {isTv ? <Monitor size={38} /> : <MonitorSmartphone size={38} />}
             </div>
-            <h1 className="mt-5 text-xl font-extrabold">{isTv ? 'Подключить телевизор?' : 'Войти на устройстве?'}</h1>
+            <h1 className="mt-5 text-xl font-extrabold">{info.existing ? 'Выбрать этот телевизор?' : isTv ? 'Подключить телевизор?' : 'Войти на устройстве?'}</h1>
             <p className="mt-2 text-sm leading-relaxed text-fg-muted">
-              {isTv ? (
+              {info.existing ? <>Пульт переключится на «{info.name}». Другие пульты продолжат работать как раньше.</> : isTv ? (
                 owned.length ? (
                   <>«{info.name}» будет телевизором дома:</>
                 ) : (
@@ -117,7 +124,7 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
                 `«${info.name}» получит доступ к пульту от имени ${user?.name}.`
               )}
             </p>
-            {isTv && owned.length > 0 && (
+            {isTv && !info.existing && owned.length > 0 && (
               <select className="field mt-3 text-sm font-semibold" value={homeChoice} onChange={(e) => setHomeChoice(e.target.value)} data-testid="link-home">
                 {owned.map((h) => (
                   <option key={h.id} value={h.id}>
@@ -127,17 +134,23 @@ export function LinkPage({ initialCode }: { initialCode: string }) {
                 <option value="new">Новый дом</option>
               </select>
             )}
-            {isTv && owned.length > 0 && homeChoice !== 'new' && (
-              <p className="mt-2 text-xs text-fg-dim">Если у этого дома уже есть телевизор, его место займёт новый.</p>
+            {isTv && !info.existing && (
+              <label className="mt-4 block text-left text-xs text-fg-muted">
+                Название телевизора
+                <input className="field mt-1" placeholder={info.name || 'Гостиная'} value={name} maxLength={40} onChange={e => setName(e.target.value)} />
+                <span className="mt-2 block">Например, «Гостиная» или «Спальня». Остальные ТВ останутся на месте.</span>
+              </label>
             )}
             <div className="mt-4 font-mono text-sm tracking-[0.25em] text-fg-dim">{code}</div>
-            {error && <p className="mt-3 text-sm text-bad">{error}</p>}
+            {error && <div className="mt-2 text-sm text-bad">{error}
+              <button className="btn-soft mt-3 w-full" onClick={() => { setCode(''); setInput(''); setError(null); }}>Ввести другой код</button>
+            </div>}
             <div className="mt-6 flex gap-2">
               <button className="btn-soft flex-1" onClick={() => navigate('/')}>
                 Отмена
               </button>
               <button className="btn-primary flex-1" onClick={approve} disabled={state === 'busy'}>
-                {state === 'busy' ? <Spinner /> : 'Подключить'}
+                {state === 'busy' ? <Spinner /> : info.existing ? 'Выбрать' : 'Подключить'}
               </button>
             </div>
           </>

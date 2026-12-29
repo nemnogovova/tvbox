@@ -12,6 +12,7 @@ function on<T>(channel: string) {
 }
 
 const api: TvBridge = {
+  moveScreen: (move: boolean) => ipcRenderer.invoke('tv:move', move),
   getStatus: () => ipcRenderer.invoke('tv:status'),
   getCatalog: () => ipcRenderer.invoke('tv:catalog'),
   getIdle: () => ipcRenderer.invoke('tv:idle'),

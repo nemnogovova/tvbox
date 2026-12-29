@@ -12,13 +12,13 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { Events, normalizeLinkCode, type IndexerKind, type IndexerStatus, type PowerAction, type SponsorSkipMode, type TvSettings } from '@tvbox/shared';
+import { Events, type IndexerKind, type IndexerStatus, type PowerAction, type SponsorSkipMode, type TvSettings } from '@tvbox/shared';
 import { FastForward, FolderOpen, Minus, MonitorCog, Plus } from 'lucide-react';
 import { useTvSettings } from '../store/tvSettings';
 import { Clapperboard, Download, House, Globe, PlugZap } from 'lucide-react';
 import { act, changeServer, dropDirect, isOwner, request, setupDirect, useStore, errorText, toast } from '../store/store';
 import { Section, Spinner, Toggle, cx } from '../components/ui';
-import { navigate } from '../components/LinkPage';
+import { AddTv } from '../components/ScreenPicker';
 import { hostOf } from '../components/AuthScreen';
 import { getPref, setPref } from '../lib/config';
 import { isNative, openExternal, setVolumeKeysEnabled, startBackgroundControl, stopBackgroundControl } from '../lib/native';
@@ -58,7 +58,7 @@ export function TvPowerCard() {
       </div>
       {!presence.tvName && owner && (
         <p className="mt-3 text-sm leading-relaxed text-fg-dim">
-          Запустите TVBox на компьютере у телевизора и отсканируйте QR-код с экрана этим телефоном — или введите код ниже. Телевизор подключится к этому дому.
+          Нажмите «Добавить ТВ» вверху и отсканируйте QR-код с экрана телевизора.
         </p>
       )}
       {owner && (
@@ -107,31 +107,7 @@ export function TvPowerCard() {
 }
 
 export function LinkDeviceCard() {
-  const [code, setCode] = useState('');
-  return (
-    <Section title="Подключить по коду" icon={<Link2 size={18} />}>
-      <p className="mb-3 text-sm text-fg-muted">Код показан на экране телевизора или в приложении на телефоне.</p>
-      <form
-        className="flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const c = normalizeLinkCode(code);
-          if (c.length >= 6) navigate(`/link/${c}`);
-        }}
-      >
-        <input
-          className="field font-mono text-lg font-bold uppercase tracking-[0.25em]"
-          value={code}
-          maxLength={8}
-          onChange={(e) => setCode(e.target.value)}
-          placeholder="ABC123"
-        />
-        <button className="btn-primary" disabled={normalizeLinkCode(code).length < 6}>
-          Далее
-        </button>
-      </form>
-    </Section>
-  );
+  return <Section title="Добавить телевизор" icon={<Link2 size={18} />}><AddTv /></Section>;
 }
 
 /** Loads the TV's settings once the TV is online; null while loading / offline. */
@@ -501,7 +477,7 @@ export function ConnectionCard() {
               setBg(v);
               setPref('bgControl', v);
               const t = getToken();
-              if (v && t) void startBackgroundControl(serverUrl, t);
+              if (v && t) void startBackgroundControl(serverUrl, t, useStore.getState().presence.tvId);
               else void stopBackgroundControl();
             }}
           />

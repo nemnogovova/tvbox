@@ -1,6 +1,6 @@
 {
   "name": "@tvbox/tv-client",
-  "version": "3.3.7",
+  "version": "3.3.8",
   "private": true,
   "description": "TVBox — TV client",
   "author": "nemnogovova",
@@ -24,6 +24,7 @@
       "buildResources": "build"
     },
     "files": [
+      "build/icon.png",
       "dist/**/*",
       "dist-electron/**/*",
       "package.json"
@@ -48,7 +49,7 @@
         "nsis"
       ],
       "icon": "build/icon.png",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true
     },
     "nsis": {
       "artifactName": "TVBox-Setup-${version}.${ext}",
