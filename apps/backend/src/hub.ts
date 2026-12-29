@@ -110,7 +110,9 @@ export interface HubDeps {
 export interface Hub {
   io: Server;
   /** Relay a remote request to the TV of the user's home (permission checks included; used by the REST API too). */
-  relayToTv: (user: User, event: string, data: unknown, timeoutMs?: number) => Promise<Ack<unknown>>;
+  relayToTv: (user: User, event: string, data: unknown, timeoutMs?: number, route?: string) => Promise<Ack<unknown>>;
+  /** Which screen of the user's home a request without a socket means. */
+  screenRoute: (user: User, asked?: string) => string | null;
   player: (homeId: string | null | undefined) => PlayerState;
   presence: (homeId: string | null | undefined) => PresenceInfo;
   /** Disconnect every socket of an account (access revoked). */
@@ -161,6 +163,25 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   const screens = (home: string) => store.televisions(home).map(t => ({
     ...t, online: !!tvOf(routeOf(home, t.id)),
   }));
+  /** The screen each account steered last (its phone may keep steering it over plain HTTPS). */
+  const lastScreen = new Map<string, string>();
+  /** Nobody chose a screen: the one that is on, otherwise the first one. */
+  const defaultScreen = (home: string) => {
+    const list = screens(home);
+    return (list.find(t => t.online) || list[0])?.id;
+  };
+  /**
+   * The screen of a request without a socket (Android background service). Apps before 3.3.10
+   * don't say which one they steer: it is the one chosen in the app, not simply the first.
+   */
+  const screenRoute = (user: User, asked?: string): string | null => {
+    if (!user.homeId) return null;
+    const home = user.homeId;
+    const list = store.televisions(home);
+    const last = lastScreen.get(user.id);
+    const known = list.find(t => t.id === asked) || list.find(t => routeOf(home, t.id) === last);
+    return routeOf(home, known?.id || defaultScreen(home));
+  };
   const presence = (homeId: string | null | undefined): PresenceInfo => {
     if (!homeId) return { tvConnected: false, remotes: [] };
     const [home, tvId = 'main'] = homeId.split('/');
@@ -335,9 +356,10 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     const home = user.homeId ?? null;
     const options = home ? store.televisions(home) : [];
     const choice = preferred ?? (home === socket.data.homeId ? prev?.split('/')[1] || 'main' : undefined);
-    const selected = options.find(t => t.id === choice) || options[0];
-    const homeId = home ? routeOf(home, selected?.id) : null;
+    const selected = options.find(t => t.id === choice)?.id || (home ? defaultScreen(home) : undefined);
+    const homeId = home ? routeOf(home, selected) : null;
     socket.data.route = homeId || undefined;
+    if (homeId) lastScreen.set(user.id, homeId);
     if (prev && prev !== homeId) socket.leave(roomOf(prev));
     socket.data.homeId = home;
     if (homeId) socket.join(roomOf(homeId));
@@ -392,7 +414,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       const err = user.role === 'guest' && home.dictatorMode ? 'dictator_mode' : 'forbidden';
       return Promise.resolve({ ok: false, error: err });
     }
-    const tv = tvOf(route || routeOf(home.id, user.tvId || store.televisions(home.id)[0]?.id));
+    const tv = tvOf(route || screenRoute(user));
     if (!tv) return Promise.resolve({ ok: false, error: 'tv_offline' });
     const meta = { by: { id: user.id, name: user.name, email: user.email, role: user.role } };
     const body = data && typeof data === 'object' && !Array.isArray(data) ? { ...(data as object), _meta: meta } : { _meta: meta };
@@ -893,6 +915,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
   return {
     io,
     relayToTv,
+    screenRoute,
     player: (homeId) => (homeId ? runtimes.get(homeId)?.player : undefined) ?? { ...EMPTY_PLAYER_STATE },
     presence,
     kickAccount,

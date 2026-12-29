@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { extractYouTubeId, extractYouTubeList, type IdleSettings, type MediaItem, type ScreensaverItem } from '@tvbox/shared';
 import { useNow } from './Home';
 import { mediaBase as base, mediaSrc } from '../media-src';
+import { soundAccess } from '../bridge';
 
 export function Screensaver({ idle, catalog }: { idle: IdleSettings; catalog: MediaItem[] }) {
   const kind = idle.screensaver;
@@ -380,7 +381,7 @@ function YouTubeLayer({
         ref={ref}
         title="YouTube"
         src={url}
-        allow="autoplay; encrypted-media"
+        allow={`autoplay; encrypted-media; ${soundAccess('https://www.youtube-nocookie.com')}`}
         onLoad={listen}
         className="absolute left-1/2 top-1/2 h-[118%] w-[118%] -translate-x-1/2 -translate-y-1/2 border-0"
       />

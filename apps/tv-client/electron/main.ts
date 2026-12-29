@@ -174,6 +174,8 @@ async function main(): Promise<void> {
   });
   // YouTube videos in the screensaver play in the TVBox page itself: no ads there either
   session.defaultSession.webRequest.onBeforeRequest({ urls: AD_HOSTS }, (_d, cb) => cb({ cancel: true }));
+  // embedded players may see the list of sound outputs, never record
+  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm !== 'media' || details.isMainFrame));
   const desktop = platform.desktop;
   const catalog = new CatalogService(tmdb, () => library.list());
   const indexer = new IndexerClient(() => config.value.indexer);

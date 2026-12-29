@@ -15,3 +15,11 @@
 	@static path /assets/* /fonts/* /favicon.svg
 	header @static Cache-Control "public, max-age=604800"
 }
+
+# Navidrome (music)
+music.nemnogovova.com {
+encode zstd gzip
+reverse_proxy navidrome:4533 {
+flush_interval -1
+}
+}

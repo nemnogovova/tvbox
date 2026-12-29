@@ -3,6 +3,9 @@ import type { TvSettings } from '@tvbox/shared';
 import type { ConfigStore } from './config';
 import type { SystemVolume } from './system';
 
+/** Embedded players whose sound TVBox routes too (the screensaver's YouTube, Twitch). */
+export const isMediaFrame = (url: string) => /^https:\/\/(player\.twitch\.tv|www\.youtube(-nocookie)?\.com)\//.test(url);
+
 type Output = NonNullable<TvSettings['audioOutput']>;
 type Devices = { outputs: Output[]; defaultLabel: string };
 type Route = { output: Output | null; level: number; blocked: boolean; independent: boolean };
@@ -37,7 +40,17 @@ async function applyMediaRoute(next: Route): Promise<boolean> {
     let chosenId: string | undefined;
     const originals = new WeakMap<HTMLMediaElement, number>();
     const queue = new WeakMap<HTMLMediaElement, Promise<boolean>>();
-    const elements = () => Array.from(document.querySelectorAll<HTMLMediaElement>('video,audio'));
+    // sound may also come from an element that never enters the page (new Audio())
+    const loose = new Set<WeakRef<HTMLMediaElement>>();
+    const elements = () => {
+      const all = new Set<HTMLMediaElement>(Array.from(document.querySelectorAll<HTMLMediaElement>('video,audio')));
+      for (const ref of loose) {
+        const el = ref.deref();
+        if (el) all.add(el);
+        else loose.delete(ref);
+      }
+      return Array.from(all);
+    };
     const level = (el: HTMLMediaElement) => {
       if (!route.independent) return;
       const value = !route.blocked && sink && el.sinkId === sink ? route.level : 0;
@@ -73,6 +86,17 @@ async function applyMediaRoute(next: Route): Promise<boolean> {
       if (!(e.target instanceof HTMLMediaElement)) return;
       if (e.type === 'volumechange') level(e.target);
       else void bind(e.target);
+    };
+    const play = HTMLMediaElement.prototype.play;
+    const seen = new WeakSet<HTMLMediaElement>();
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      if (!this.isConnected && !seen.has(this)) {
+        seen.add(this);
+        loose.add(new WeakRef(this));
+        this.addEventListener('volumechange', () => level(this));
+      }
+      if (route) void bind(this);
+      return play.call(this);
     };
     for (const event of ['play','loadstart','loadedmetadata','volumechange']) document.addEventListener(event, onMedia, true);
     new MutationObserver(records => {
@@ -111,6 +135,7 @@ export class TvAudio {
   private failed = false;
   private lastOutput: string | undefined;
   private managed = false;
+  private settled = true;
   private refreshing?: Promise<void>;
   constructor(private config: ConfigStore, private system: SystemVolume, private screen: () => string | null,
     private main: () => WebContents | undefined) {}
@@ -121,6 +146,10 @@ export class TvAudio {
   }
   private get output() {
     return selectOutput(this.available.outputs, this.config.value.audioOutput, this.screen() || '');
+  }
+  private get blocked() { return this.independent && (!this.output || this.screen() === null || this.state.muted); }
+  private get stuck() {
+    return this.settled && !this.blocked && Array.from(this.views).some(wc => !wc.isDestroyed() && !wc.isLoadingMainFrame() && wc.isAudioMuted());
   }
   settings(): Partial<TvSettings> {
     return { audioOutputs: this.available.outputs, audioDefault: this.available.defaultLabel, audioCurrent: this.output?.label,
@@ -147,7 +176,7 @@ export class TvAudio {
     if (this.independent) wc.setAudioMuted(true);
     wc.once('destroyed', () => this.views.delete(wc));
     wc.on('did-start-navigation', (_e, url, inplace, main) => {
-      if (!inplace && this.independent && (main || url.startsWith('https://player.twitch.tv/'))) wc.setAudioMuted(true);
+      if (!inplace && this.independent && (main || isMediaFrame(url))) wc.setAudioMuted(true);
     });
     wc.on('dom-ready', () => {
       if (this.independent) this.apply();
@@ -156,7 +185,7 @@ export class TvAudio {
     wc.on('did-frame-finish-load', (_e, main, pid, rid) => {
       if (main || !this.independent) return;
       const frame = wc.mainFrame.framesInSubtree.find(f => f.processId === pid && f.routingId === rid);
-      if (frame?.url.startsWith('https://player.twitch.tv/')) this.apply();
+      if (frame && isMediaFrame(frame.url)) this.apply();
     });
   }
   discover(): Promise<void> {
@@ -172,7 +201,8 @@ export class TvAudio {
         if (!data || !Array.isArray(data.outputs)) return;
         const changed = JSON.stringify(this.available) !== JSON.stringify(data);
         this.available = data;
-        if (this.independent && (changed || this.failed)) this.apply();
+        // an embedded player closed while loading leaves its page muted: nobody else would unmute it
+        if (this.independent && (changed || this.failed || this.stuck)) this.apply();
       } catch { /* The window may be navigating. */ }
     })().finally(() => { this.refreshing = undefined; });
     return this.refreshing;
@@ -183,20 +213,22 @@ export class TvAudio {
     const rev = ++this.generation;
     const output = this.independent ? this.output : null;
     const route: Route = { independent: this.independent, output, level: this.state.volume,
-      blocked: this.independent && (!output || this.screen() === null || this.state.muted) };
+      blocked: this.blocked };
+    this.settled = false;
     this.failed = false;
     const changing = output?.id !== this.lastOutput;
     this.lastOutput = output?.id;
     for (const wc of this.views) {
       if (wc.isDestroyed()) continue;
       if (changing || route.blocked || !this.independent) wc.setAudioMuted(true);
-      const frames = wc.mainFrame.framesInSubtree.filter(f => f === wc.mainFrame || f.url.startsWith('https://player.twitch.tv/'));
+      const frames = wc.mainFrame.framesInSubtree.filter(f => f === wc.mainFrame || isMediaFrame(f.url));
       const install = async (frame: WebFrameMain) => {
         try {
           return await frame.executeJavaScript('(' + applyMediaRoute.toString() + ')(' + JSON.stringify(route) + ')') === true;
         } catch { return false; }
       };
       void Promise.all(frames.map(install)).then(results => {
+        if (rev === this.generation) this.settled = true;
         if (wc.isDestroyed() || rev !== this.generation) return;
         const ok = results.length > 0 && results.every(Boolean);
         if (!ok && this.independent) this.failed = true;

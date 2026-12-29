@@ -21,7 +21,7 @@ fs.mkdirSync(rel, { recursive: true });
 for (const d of fs.readdirSync(rel)) {
   if (!/^(win-unpacked|build-\d+)$/.test(d)) continue;
   try {
-    fs.rmSync(path.join(rel, d), { recursive: true, force: true, maxRetries: 4, retryDelay: 500 });
+    await fs.promises.rm(path.join(rel, d), { recursive: true, force: true, maxRetries: 4, retryDelay: 500 });
   } catch {
     // locked
   }

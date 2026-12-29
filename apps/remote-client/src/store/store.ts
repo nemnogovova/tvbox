@@ -296,7 +296,7 @@ function authenticate(): void {
     set({ auth: 'anon' });
     return;
   }
-  socket.emit(Events.AUTH, { token, tvId: getPref('selectedTv', 'main') }, (res: AuthResult) => {
+  socket.emit(Events.AUTH, { token, tvId: getPref('selectedTv', '') || undefined }, (res: AuthResult) => {
     if (res?.ok && res.user) {
       set({ auth: 'authed', user: res.user, authError: null, deniedEmail: null, kickedReason: null });
       pendingInvite = null;

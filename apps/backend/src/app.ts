@@ -1,4 +1,3 @@
-import { routeOf } from './hub';
 import path from 'node:path';
 import fs from 'node:fs';
 import { pipeline } from 'node:stream/promises';
@@ -182,8 +181,7 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
     const user = requireUser(req, res);
     if (!user) return;
     const hub = getHub();
-    const screen = req.get('X-TVBox-Screen') || 'main';
-    const key = user.homeId && routeOf(user.homeId, screen);
+    const key = hub?.screenRoute(user, req.get('X-TVBox-Screen'));
     res.json({ ok: true, data: hub?.player(key), presence: hub?.presence(key) });
   });
 
@@ -194,7 +192,7 @@ export function createApp(config: BackendConfig, auth: AuthService, store: JsonS
     if (!hub) return res.status(503).json({ ok: false, error: 'starting' });
     const cmd = req.body as ControlCommand;
     if (!cmd || typeof cmd.type !== 'string') return res.status(400).json({ ok: false, error: 'bad_command' });
-    res.json(await hub.relayToTv({ ...user, tvId: req.get('X-TVBox-Screen') }, Events.CONTROL, cmd));
+    res.json(await hub.relayToTv(user, Events.CONTROL, cmd, undefined, hub.screenRoute(user, req.get('X-TVBox-Screen')) ?? undefined));
   });
 
   // ------------------------------------------------------------------ guest jukebox (no account)

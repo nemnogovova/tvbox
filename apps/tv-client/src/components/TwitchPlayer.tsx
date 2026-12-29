@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { PlayerCommand, PlayTarget, RendererStatus } from '../bridge';
+import { soundAccess, type PlayerCommand, type PlayTarget, type RendererStatus } from '../bridge';
 
 /**
  * Twitch through its official embedded player (player.twitch.tv): live channels and past
@@ -54,6 +54,7 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setInterval> | undefined;
+    let nudge: ReturnType<typeof setInterval> | undefined;
     const report = (st: RendererStatus, err?: string) => {
       if (!alive) return;
       setStatus(st);
@@ -75,6 +76,12 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
       .then((T) => {
         if (!alive || !host.current) return;
         host.current.innerHTML = '';
+        // the frame gets its permissions before it starts loading: later changes do not count
+        const box = host.current;
+        box.appendChild = function <N extends Node>(node: N): N {
+          if (node instanceof HTMLIFrameElement) node.allow += `; ${soundAccess('https://player.twitch.tv')}`;
+          return Node.prototype.appendChild.call(box, node) as N;
+        };
         const p = new T.Player(host.current, {
           width: '100%',
           height: '100%',
@@ -84,10 +91,20 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
           autoplay: true,
           muted: false,
         });
-        const frame = host.current.querySelector('iframe');
-        if (frame && !frame.allow.includes('speaker-selection')) frame.allow += '; speaker-selection https://player.twitch.tv';
         player.current = p;
         const on = (e: string, cb: () => void) => p.addEventListener(T.Player[e] ?? e, cb);
+        // the embed often gets ready and then waits for a press (it is under our splash), sometimes without
+        // telling that it is ready: press until it plays
+        let presses = 0;
+        const stopNudge = () => clearInterval(nudge);
+        nudge = setInterval(() => {
+          if (!alive || ++presses > 40) return stopNudge();
+          try {
+            p.play();
+          } catch {
+            // not ready yet
+          }
+        }, 1500);
         on('READY', () => {
           try {
             p.setMuted(false);
@@ -96,11 +113,18 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
             // ignore
           }
         });
-        on('PLAYING', () => report('playing'));
+        on('PLAYING', () => {
+          stopNudge();
+          report('playing');
+        });
         on('PLAY', () => report('playing'));
-        on('PAUSE', () => report('paused'));
+        on('PAUSE', () => {
+          stopNudge();
+          report('paused');
+        });
         on('ENDED', () => report('ended'));
         on('OFFLINE', () => {
+          stopNudge();
           // a channel that is not live: the embed shows its own offline screen
           setError('offline');
           report('error', 'twitch_offline');
@@ -135,7 +159,10 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
       try {
         if (c.type === 'toggle') (p.isPaused() ? p.play() : p.pause());
         else if (c.type === 'play') p.play();
-        else if (c.type === 'pause' || c.type === 'stop') p.pause();
+        else if (c.type === 'pause' || c.type === 'stop') {
+          clearInterval(nudge);
+          p.pause();
+        }
         else if (c.type === 'seek' && target.twitchVideo) p.seek(Math.max(0, c.position));
       } catch {
         // ignore
@@ -144,6 +171,7 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
     return () => {
       alive = false;
       clearInterval(timer);
+      clearInterval(nudge);
       off();
       try {
         player.current?.pause();

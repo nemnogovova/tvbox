@@ -818,21 +818,31 @@ export class YouTubeController extends EventEmitter {
     this.picking = true;
     this.lastPickerKey = Date.now();
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const focused = async () =>
-      String(await this.view?.webContents.executeJavaScript(`document.activeElement ? document.activeElement.textContent || '' : ''`).catch(() => '') ?? '');
+    const look = async (): Promise<{ text: string; id: string; offered: boolean }> =>
+      (await this.view?.webContents
+        .executeJavaScript(
+          `(() => { const a = document.activeElement; return { text: (a && a.textContent) || '', id: (a && (a.id || a.outerHTML.slice(0, 200))) || '', offered: /гост|guest/i.test(document.body.innerText) }; })()`,
+        )
+        .catch(() => null)) ?? { text: '', id: '', offered: false };
     try {
-      if (welcome) {
+      if (welcome && !(await look()).offered) {
         this.sendKey('Enter');
         await wait(1500);
       }
       let found = false;
-      for (let i = 0; i < 5 && this.view && !this.view.webContents.isDestroyed(); i++) {
-        if (/гост|guest/i.test(await focused())) {
+      // YouTube lays the options out as a column or as a row of tiles: when a key moves nothing, try the other way
+      let key: 'Down' | 'Right' = 'Down';
+      let last = '';
+      for (let i = 0; i < 9 && this.view && !this.view.webContents.isDestroyed(); i++) {
+        const at = await look();
+        if (/гост|guest/i.test(at.text)) {
           found = true;
           break;
         }
-        this.sendKey('Down');
-        await wait(300);
+        if (at.id === last) key = key === 'Down' ? 'Right' : 'Down';
+        last = at.id;
+        this.sendKey(key);
+        await wait(350);
       }
       if (found) {
         this.sendKey('Enter');

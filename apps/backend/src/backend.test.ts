@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -513,6 +513,35 @@ describe('homes: isolated TVs on one server', () => {
     await emitAck(first, Events.CONTROL, {});
     expect(seen.pop()).toBe('A');
     expect(srv.hub.presence(homeId).televisions).toHaveLength(1);
+  });
+
+  it('steers the chosen screen over HTTPS (Android notification and volume keys), older apps included', async () => {
+    const a = await pairedTv();
+    const { s, res } = await remote('g-owner');
+    const b = await pairedTv(s, { homeId, name: 'PC' });
+    const seen: string[] = [];
+    for (const [tv, label] of [[a, 'A'], [b, 'B']] as const) tv.on(Events.CONTROL, (_, ack) => { seen.push(label); ack({ ok: true }); });
+    const id = srv.hub.presence(homeId).televisions![1].id;
+    b.emit(Events.PLAYER_STATE, { title: 'On PC', status: 'playing', volume: 0.3 });
+    const call = async (path: string, screen?: string, body?: object) => (await fetch(`http://localhost:${port}${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${res.token}`, 'Content-Type': 'application/json', ...(screen ? { 'X-TVBox-Screen': screen } : {}) },
+      body: body && JSON.stringify(body),
+    })).json();
+    await emitAck(s, Events.PING, {});
+    const volume = { type: 'VOLUME', volume: 0.1 };
+    // no header (apps before 3.3.10): the screen chosen in the app, for the state and for commands alike
+    expect(await call('/api/player')).toMatchObject({ presence: { tvConnected: true, tvId: id }, data: { title: 'On PC' } });
+    expect(await call('/api/control', undefined, volume)).toMatchObject({ ok: true });
+    expect(await call('/api/player', id)).toMatchObject({ presence: { tvConnected: true, tvId: id } });
+    expect(await call('/api/control', id, volume)).toMatchObject({ ok: true });
+    expect(await call('/api/control', 'main', volume)).toMatchObject({ ok: true });
+    expect(await call('/api/control', 'gone', volume)).toMatchObject({ ok: true });
+    expect(seen).toEqual(['B', 'B', 'A', 'B']);
+    // the first TV is off: a phone that never chose gets the one that is on
+    a.disconnect();
+    await vi.waitFor(() => expect(srv.hub.presence(homeId).tvConnected).toBe(false));
+    expect((await remote('g-owner')).sync.presence).toMatchObject({ tvId: id, tvConnected: true });
   });
 
   it('cancels a transfer by rotating the code and moves only the chosen screen on confirmation', async () => {

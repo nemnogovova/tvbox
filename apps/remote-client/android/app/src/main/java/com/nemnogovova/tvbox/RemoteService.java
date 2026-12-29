@@ -62,6 +62,8 @@ public class RemoteService extends Service {
 
     private String server = "";
     private String token = "";
+    /** The TV chosen in the app (a home may have several) */
+    private volatile String screen = "";
     private boolean running = false;
 
     // last known state
@@ -78,7 +80,7 @@ public class RemoteService extends Service {
     private boolean tvOnline = false;
     /** An ad the author cut into the video is playing (SponsorBlock): "" when none */
     private volatile String skipLabel = "";
-    private long lastVolumeCmd = 0;
+    private volatile long lastVolumeCmd = 0;
     /** Latest volume asked with the keys, not sent yet (-1: nothing pending). Steps are merged into one request. */
     private volatile int pendingVolume = -1;
     private static volatile RemoteService current;
@@ -96,8 +98,8 @@ public class RemoteService extends Service {
         else session.setPlaybackToLocal(AudioManager.STREAM_MUSIC);
     }
 
-    static void start(Context ctx, String server, String token) {
-        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("server", server).putString("token", token).putBoolean("enabled", true).apply();
+    static void start(Context ctx, String server, String token, @Nullable String tvId) {
+        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("server", server).putString("token", token).putString("tvId", tvId == null ? "" : tvId).putBoolean("enabled", true).apply();
         Intent i = new Intent(ctx, RemoteService.class).setAction(ACTION_START);
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
         else ctx.startService(i);
@@ -169,6 +171,13 @@ public class RemoteService extends Service {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         server = p.getString("server", "");
         token = p.getString("token", "");
+        String chosen = p.getString("tvId", "");
+        if (!chosen.equals(screen)) {
+            // another TV: its volume and state are not the old one's
+            screen = chosen;
+            pendingVolume = -1;
+            lastVolumeCmd = 0;
+        }
         if (!p.getBoolean("enabled", false) || server.isEmpty() || token.isEmpty()) {
             stopSelf();
             return START_NOT_STICKY;
@@ -176,6 +185,9 @@ public class RemoteService extends Service {
         startInForeground();
         if (!running) {
             running = true;
+            worker.post(poll);
+        } else if (ACTION_START.equals(action)) {
+            worker.removeCallbacks(poll);
             worker.post(poll);
         }
         return START_STICKY;
@@ -254,7 +266,13 @@ public class RemoteService extends Service {
             if (v < 0) return;
             pendingVolume = -1;
             try {
-                http("POST", "/api/control", "{\"type\":\"VOLUME\",\"volume\":" + (v / 100.0) + "}");
+                JSONObject r = http("POST", "/api/control", "{\"type\":\"VOLUME\",\"volume\":" + (v / 100.0) + "}");
+                // refused or the TV is off: the slider goes back to the real volume at once
+                if (r != null && !r.optBoolean("ok", true) && pendingVolume < 0) {
+                    lastVolumeCmd = 0;
+                    fetchState();
+                    return;
+                }
             } catch (Exception e) {
                 Log.w(TAG, "volume failed: " + e.getMessage());
             }
@@ -285,6 +303,7 @@ public class RemoteService extends Service {
         c.setConnectTimeout(8000);
         c.setReadTimeout(12000);
         c.setRequestProperty("Authorization", "Bearer " + token);
+        if (!screen.isEmpty()) c.setRequestProperty("X-TVBox-Screen", screen);
         if (json != null) {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");

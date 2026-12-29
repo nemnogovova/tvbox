@@ -224,7 +224,7 @@ public class TvboxNativePlugin extends Plugin {
             androidx.core.app.ActivityCompat.requestPermissions(getActivity(), new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 7302);
         }
         try {
-            RemoteService.start(getContext(), server, token);
+            RemoteService.start(getContext(), server, token, call.getString("tvId", ""));
             call.resolve();
         } catch (Exception e) {
             call.reject(e.getMessage());

@@ -1,13 +1,13 @@
 {
   "name": "@tvbox/tv-client",
-  "version": "3.3.9",
+  "version": "3.3.10",
   "private": true,
   "description": "TVBox — TV client",
   "author": "nemnogovova",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "npm run build:electron && concurrently -k \"vite\" \"wait-on tcp:5174 && cross-env VITE_DEV_SERVER_URL=http://localhost:5174 electron .\"",
-    "build:renderer": "vite build",
+    "build:renderer": "node ../../scripts/clean.mjs dist && vite build",
     "build:electron": "node electron/build.mjs",
     "build": "npm run build:renderer && npm run build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",

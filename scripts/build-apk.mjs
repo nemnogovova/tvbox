@@ -108,11 +108,11 @@ const iconDir = path.join(native, 'icon');
 for (const d of fs.readdirSync(res)) {
   if (!d.startsWith('mipmap-')) continue;
   if (d.includes('anydpi')) {
-    fs.rmSync(path.join(res, d), { recursive: true, force: true });
+    await fs.promises.rm(path.join(res, d), { recursive: true, force: true });
     continue;
   }
   for (const f of ['ic_launcher.png', 'ic_launcher_round.png']) fs.copyFileSync(path.join(iconDir, 'ic_launcher_legacy.png'), path.join(res, d, f));
-  fs.rmSync(path.join(res, d, 'ic_launcher_foreground.png'), { force: true });
+  await fs.promises.rm(path.join(res, d, 'ic_launcher_foreground.png'), { force: true });
 }
 // 432 px = 108 dp at xxxhdpi; Android scales it for the other densities
 fs.copyFileSync(path.join(iconDir, 'ic_launcher_foreground.png'), path.join(res, 'mipmap-xxxhdpi', 'tvbox_icon_fg.png'));
@@ -144,7 +144,7 @@ const keyInfoFile = path.join(root, '.android-release.json');
 if (!fs.existsSync(keyFile) || !fs.existsSync(keyInfoFile)) {
   const pass = crypto.randomBytes(12).toString('hex');
   const keytool = env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', isWin ? 'keytool.exe' : 'keytool') : 'keytool';
-  fs.rmSync(keyFile, { force: true });
+  await fs.promises.rm(keyFile, { force: true });
   execFileSync(keytool, ['-genkeypair', '-noprompt', '-keystore', keyFile, '-storetype', 'JKS', '-alias', 'tvbox', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
     '-storepass', pass, '-keypass', pass, '-dname', 'CN=TVBox, O=TVBox, C=RS'], { stdio: 'inherit', env });
   fs.writeFileSync(keyInfoFile, JSON.stringify({ alias: 'tvbox', password: pass }, null, 2));
@@ -206,24 +206,24 @@ process.on('exit', dropSubst);
 const gradleArgs = substDrive || !isWin || !/[^\x20-\x7e]/.test(root) ? '' : ' -Pandroid.overridePathCheck=true';
 const gradlew = isWin ? 'gradlew.bat' : './gradlew';
 /** Stops the Gradle daemons (they keep build files locked) and clears the app's build folder. */
-function resetGradle() {
+async function resetGradle() {
   try {
     execSync(`${gradlew} --stop`, { cwd: gradleDir, stdio: 'ignore', env });
   } catch {
     // no daemon running
   }
   // the previous failed builds (other paths, other Java) may have left locked leftovers
-  fs.rmSync(path.join(android, 'app', 'build'), { recursive: true, force: true, maxRetries: 8, retryDelay: 700 });
+  await fs.promises.rm(path.join(android, 'app', 'build'), { recursive: true, force: true, maxRetries: 8, retryDelay: 700 });
 }
 try {
   // Daemons of earlier attempts hold files in app/build: AccessDeniedException in dexBuilderRelease
-  resetGradle();
+  await resetGradle();
   try {
     run(`${gradlew} assembleRelease${gradleArgs}`, gradleDir, env);
   } catch (e) {
     // Windows: antivirus / indexer may still hold a file for a moment. One clean retry.
     console.log('\nGradle не справился — останавливаю его процессы, чищу папку сборки и пробую ещё раз…');
-    resetGradle();
+    await resetGradle();
     run(`${gradlew} assembleRelease${gradleArgs}`, gradleDir, env);
   }
 } finally {
@@ -240,6 +240,6 @@ const apk = path.join(android, 'app', 'build', 'outputs', 'apk', 'release', 'app
 const outDir = path.join(root, 'release');
 fs.mkdirSync(outDir, { recursive: true });
 const out = path.join(outDir, `TVBox-Remote-${version}.apk`);
-for (const f of fs.readdirSync(outDir)) if (/^TVBox-Remote.*\.apk$/.test(f)) fs.rmSync(path.join(outDir, f), { force: true });
+for (const f of fs.readdirSync(outDir)) if (/^TVBox-Remote.*\.apk$/.test(f)) await fs.promises.rm(path.join(outDir, f), { force: true });
 fs.copyFileSync(apk, out);
 console.log(`\nAPK ready: ${out}`);

@@ -179,3 +179,9 @@ declare global {
     tvbox: TvBridge;
   }
 }
+
+/**
+ * What an embedded player needs so that its sound can go to the chosen output: Chromium shows the
+ * list of outputs only to frames that may use a microphone. Real recording is refused in main.ts.
+ */
+export const soundAccess = (origin: string) => `microphone ${origin}; speaker-selection ${origin}`;
