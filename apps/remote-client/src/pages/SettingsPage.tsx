@@ -328,8 +328,8 @@ export function TvScreenCard() {
             {s.audioStatus === 'no_screen' ? <p className="text-xs text-warn">Ждём второй экран. Окно скрыто, звук отключён. В Windows выберите Win + P → «Расширить».</p>
               : s.audioStatus === 'no_output' ? <p className="text-xs text-warn">Нет подходящего выхода. Выберите устройство выше. Пока звук выключен.</p>
               : s.audioStatus === 'failed' ? <p className="text-xs text-warn">Плеер не смог выбрать выход. Обновите список и выберите устройство.</p>
-              : <p className="text-xs leading-relaxed text-fg-muted">Если ТВ отключится, окно скроется и звук не перейдёт на компьютер. Громкость пульта меняет только TVBox.</p>}
-            {sameOutput ? <p className="text-xs leading-relaxed text-warn">Windows тоже использует этот выход. Для звука компьютера выберите колонки или наушники в Windows → Система → Звук.</p>
+              : <p className="text-xs leading-relaxed text-fg-muted">Если ТВ отключится, окно скроется и звук не перейдёт на компьютер. Громкость пульта меняет громкость этого выхода в Windows.</p>}
+            {sameOutput ? <p className="text-xs leading-relaxed text-warn">Windows тоже использует этот выход, поэтому громкость пульта меняет и звук компьютера. Для звука компьютера выберите колонки или наушники в Windows → Система → Звук.</p>
               : windowsOutput && <p className="break-words text-xs text-fg-muted">Звук Windows · {shortAudioLabel(windowsOutput)}</p>}
           </div>}
           {mode === 'screen' && others.length > 1 && (

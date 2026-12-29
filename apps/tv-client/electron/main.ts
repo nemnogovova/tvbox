@@ -57,6 +57,7 @@ import QRCode from 'qrcode';
 import { SystemMonitor } from './core/monitor';
 import { IptvService, iptvProxyRoute } from './core/iptv';
 import { LOCAL_SERVER, lanAddress, startLocalServer, systemNics, type LocalServer } from './core/local-server';
+import { SystemVolume } from './core/system';
 import { TvAudio } from './core/tv-audio';
 import { DirectServer } from './core/direct';
 import { HomeFeedService } from './core/home-feed';
@@ -164,7 +165,8 @@ async function main(): Promise<void> {
   const placement = () => pickPlacement(screen.getAllDisplays(), screen.getPrimaryDisplay().id, config.value.displayMode, config.value.displayId);
   const tvDisplay = () => placement().display;
   const waiting = () => independent() && !placement().fullscreen;
-  const volume = new TvAudio(config, platform.volume, () => waiting() ? null : (tvDisplay().label || ''), () => win?.webContents);
+  const outputVolume = process.platform === 'win32' ? new SystemVolume() : undefined;
+  const volume = new TvAudio(config, platform.volume, () => waiting() ? null : (tvDisplay().label || ''), () => win?.webContents, outputVolume);
   youtube.on('view', (wc: WebContents) => volume.attach(wc));
   /** What the TVBox page needs to draw itself (interface size). */
   /** Guest jukebox: the QR in the corner of the TV (only while the server can take the guests' songs) */
@@ -1344,6 +1346,7 @@ async function main(): Promise<void> {
     iptv.dispose();
     apps.dispose();
     platform.volume.dispose();
+    outputVolume?.dispose();
     server.close();
     db.close();
     void torrents.destroy().finally(() => app.exit(0));

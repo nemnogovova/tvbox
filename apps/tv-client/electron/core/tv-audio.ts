@@ -136,18 +136,23 @@ export class TvAudio {
   private lastOutput: string | undefined;
   private managed = false;
   private settled = true;
+  /** the players were last told to play at full level (the output itself is turned down) */
+  private fullLevel = false;
   private refreshing?: Promise<void>;
   constructor(private config: ConfigStore, private system: SystemVolume, private screen: () => string | null,
-    private main: () => WebContents | undefined) {}
+    private main: () => WebContents | undefined, /** Windows: volume of the chosen output itself */ private device?: SystemVolume) {}
 
   get independent() { return this.config.value.displayMode === 'independent'; }
   get state() {
+    if (this.steersDevice) return this.device!.state;
     return this.independent ? { volume: this.config.value.independentVolume ?? 0.5, muted: !!this.config.value.independentMuted } : this.system.state;
   }
+  /** The slider is the output's own Windows volume; the players then stay at full level. */
+  private get steersDevice() { return this.independent && !!this.device?.found && !!this.output; }
   private get output() {
     return selectOutput(this.available.outputs, this.config.value.audioOutput, this.screen() || '');
   }
-  private get blocked() { return this.independent && (!this.output || this.screen() === null || this.state.muted); }
+  private get blocked() { return this.independent && (!this.output || this.screen() === null || (!this.steersDevice && this.state.muted)); }
   private get stuck() {
     return this.settled && !this.blocked && Array.from(this.views).some(wc => !wc.isDestroyed() && !wc.isLoadingMainFrame() && wc.isAudioMuted());
   }
@@ -157,17 +162,53 @@ export class TvAudio {
   }
   async refresh() {
     if (!this.independent) await this.system.refresh();
+    else if (this.aim()) {
+      await this.device!.refresh();
+      if (this.steersDevice) await this.adopt();
+      if (this.steersDevice !== this.fullLevel) this.apply();
+    }
     return this.state;
+  }
+  private aim() {
+    const output = this.output;
+    if (!this.device || !output) return false;
+    this.device.setTarget(output.label);
+    return true;
+  }
+  /** Keep the last real volume for the fallback; take over the old in-app level once, never louder. */
+  private async adopt() {
+    const c = this.config.value;
+    if (!c.independentDevice) {
+      const level = c.independentVolume ?? 0.5;
+      const muted = !!c.independentMuted;
+      this.config.update({ independentDevice: true });
+      if (level < this.device!.state.volume) await this.device!.setVolume(level);
+      if (muted) {
+        await this.device!.settled();
+        await this.device!.setMuted(true);
+      }
+    }
+    const { volume, muted } = this.device!.state;
+    if (c.independentVolume !== volume || c.independentMuted !== muted) this.config.update({ independentVolume: volume, independentMuted: muted });
   }
   async setVolume(volume: number) {
     if (!this.independent) return this.system.setVolume(volume);
     if (Number.isFinite(volume)) this.config.update({ independentVolume: Math.min(1, Math.max(0, volume)), independentMuted: false });
+    if (Number.isFinite(volume) && this.aim()) {
+      this.config.update({ independentDevice: true });
+      await this.device!.setVolume(volume);
+      if (this.steersDevice && this.fullLevel) return this.state;
+    }
     this.apply();
     return this.state;
   }
   async setMuted(muted: boolean) {
     if (!this.independent) return this.system.setMuted(muted);
     this.config.update({ independentMuted: muted });
+    if (this.aim()) {
+      await this.device!.setMuted(muted);
+      if (this.steersDevice && this.fullLevel) return this.state;
+    }
     this.apply();
     return this.state;
   }
@@ -212,7 +253,9 @@ export class TvAudio {
     this.managed = this.independent;
     const rev = ++this.generation;
     const output = this.independent ? this.output : null;
-    const route: Route = { independent: this.independent, output, level: this.state.volume,
+    if (this.independent) this.aim();
+    this.fullLevel = this.steersDevice;
+    const route: Route = { independent: this.independent, output, level: this.fullLevel ? 1 : this.state.volume,
       blocked: this.blocked };
     this.settled = false;
     this.failed = false;

@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isMediaFrame, selectOutput, TvAudio } from './tv-audio';
 import type { ConfigStore } from './config';
 import type { SystemVolume } from './system';
@@ -61,4 +61,60 @@ it('unmutes a page left muted by an embedded player that never finished loading'
   await control.discover();
   await new Promise((r) => setTimeout(r, 20));
   expect(muted).toBe(true);
+});
+
+describe('a chosen Windows output', () => {
+  const setup = async (os: { volume: number; muted: boolean }, saved: object) => {
+    const routes: { level: number; blocked: boolean }[] = [];
+    const device = {
+      found: false, state: { volume: 0.5, muted: false }, target: '',
+      setTarget(l: string) { if (l !== this.target) { this.target = l; this.found = false; } },
+      async refresh() { this.found = this.target === hdmi.label; if (this.found) this.state = { ...os }; return this.state; },
+      async setVolume(v: number) { if (this.found) Object.assign(os, { volume: v, muted: false }); return (this.state = { ...os }); },
+      async setMuted(m: boolean) { os.muted = m; return (this.state = { ...os }); },
+      async settled() { return this.state; },
+    };
+    const frame = { url: 'http://127.0.0.1/', framesInSubtree: [] as unknown[], executeJavaScript: async (js: string) => {
+      routes.push(JSON.parse(js.slice(js.lastIndexOf('({"') + 1, -1)));
+      return true;
+    } };
+    frame.framesInSubtree = [frame];
+    const wc = { on: () => undefined, once: () => undefined, isDestroyed: () => false, isLoadingMainFrame: () => false, getURL: () => 'http://127.0.0.1/',
+      setAudioMuted: () => undefined, isAudioMuted: () => false, mainFrame: frame, executeJavaScript: async () => ({ outputs: [hdmi, music], defaultLabel: music.label }) };
+    const value: Record<string, unknown> = { displayMode: 'independent', ...saved };
+    const config = { value, update: (patch: object) => Object.assign(value, patch) } as unknown as ConfigStore;
+    const control = new TvAudio(config, {} as SystemVolume, () => 'Samsung', () => wc as never, device as never);
+    control.attach(wc as never);
+    await control.discover();
+    await control.refresh();
+    return { control, os, value, routes, last: () => routes[routes.length - 1] };
+  };
+
+  it('is turned up itself: 100 on the remote is 100 in Windows', async () => {
+    const t = await setup({ volume: 0.15, muted: false }, { independentVolume: 1 });
+    expect(t.control.state.volume).toBe(0.15); // the honest value, not "100 of 15"
+    await t.control.setVolume(1);
+    expect(t.os).toEqual({ volume: 1, muted: false });
+    expect(t.last()).toMatchObject({ level: 1, blocked: false });
+    await t.control.setMuted(true);
+    expect(t.os.muted).toBe(true);
+    t.os.volume = 0.3; // changed in Windows
+    expect((await t.control.refresh()).volume).toBe(0.3);
+  });
+
+  it('does not get louder by the update, and only once', async () => {
+    const t = await setup({ volume: 1, muted: false }, { independentVolume: 0.2 });
+    expect(t.os.volume).toBe(0.2);
+    t.os.volume = 0.9;
+    await t.control.refresh();
+    expect(t.os.volume).toBe(0.9);
+  });
+
+  it('falls back to the level of the players when Windows does not know the output', async () => {
+    const t = await setup({ volume: 0.7, muted: false }, { independentVolume: 0.4, audioOutput: music });
+    await t.control.setVolume(0.25);
+    expect(t.os.volume).toBe(0.7);
+    expect(t.control.state.volume).toBe(0.25);
+    expect(t.last().level).toBe(0.25);
+  });
 });

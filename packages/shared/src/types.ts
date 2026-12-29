@@ -411,6 +411,8 @@ export interface TvSettings {
   audioCurrent?: string;
   independentVolume?: number;
   independentMuted?: boolean;
+  /** the remote already steers the Windows volume of the output (the old in-app level was taken over) */
+  independentDevice?: boolean;
   /** Phones on the same Wi-Fi control the TV directly, not through the internet server */
   lanDirect?: boolean;
   /** Read-only: the direct link is listening (port), how many phones use it */

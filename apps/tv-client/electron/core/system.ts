@@ -28,15 +28,51 @@ interface IAudioEndpointVolume {
   int GetMute(out bool pbMute);
 }
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice { int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev); }
+interface IMMDevice {
+  int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev);
+  int OpenPropertyStore(int access, out IPropertyStore store);
+}
+[StructLayout(LayoutKind.Sequential, Pack = 4)] struct PropKey { public Guid fmtid; public int pid; }
+[StructLayout(LayoutKind.Explicit, Size = 24)] struct PropVar { [FieldOffset(0)] public short vt; [FieldOffset(8)] public IntPtr p; }
+[Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore { int f(); int g(); int GetValue(ref PropKey key, out PropVar v); }
+[Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceCollection { int GetCount(out int n); int Item(int i, out IMMDevice dev); }
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }
+interface IMMDeviceEnumerator { int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection all); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
 public static class TvboxAudio {
+  [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
+  // "" = the Windows default output, otherwise the active output with exactly this name
+  public static string Target = "";
+  static string Name(IMMDevice dev) {
+    IPropertyStore store;
+    if (dev.OpenPropertyStore(0, out store) != 0) return "";
+    var key = new PropKey { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 };
+    PropVar v;
+    if (store.GetValue(ref key, out v) != 0) return "";
+    string s = v.vt == 31 ? Marshal.PtrToStringUni(v.p) : "";
+    PropVariantClear(ref v);
+    return s;
+  }
+  static IMMDevice Find(IMMDeviceEnumerator enumerator) {
+    IMMDeviceCollection all; int n; IMMDevice found = null;
+    Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(0, 1, out all));
+    Marshal.ThrowExceptionForHR(all.GetCount(out n));
+    for (int i = 0; i < n; i++) {
+      IMMDevice dev;
+      if (all.Item(i, out dev) != 0 || Name(dev) != Target) continue;
+      if (found != null) return null; // two outputs with one name: never guess
+      found = dev;
+    }
+    return found;
+  }
+  public static bool Exists() { return Target == "" || Find(new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator) != null; }
   static IAudioEndpointVolume Vol() {
     var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
     IMMDevice dev = null;
-    Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
+    if (Target != "") dev = Find(enumerator);
+    else Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out dev));
     IAudioEndpointVolume epv = null;
     var epvid = typeof(IAudioEndpointVolume).GUID;
     Marshal.ThrowExceptionForHR(dev.Activate(ref epvid, 23, 0, out epv));
@@ -55,6 +91,10 @@ while ($true) {
   if ($line -eq $null) { break }
   try {
     $p = $line.Split(' ')
+    # last word: base64 of the output name, "-" = the default output
+    $b = $p[$p.Length - 1]
+    [TvboxAudio]::Target = if ($b -eq '-') { '' } else { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+    if (-not [TvboxAudio]::Exists()) { [Console]::Out.WriteLine('none'); continue }
     if ($p[0] -eq 'set') { [TvboxAudio]::SetVolume([float]::Parse($p[1], $inv)) }
     elseif ($p[0] -eq 'mute') { [TvboxAudio]::SetMute($p[1] -eq '1') }
     $v = [TvboxAudio]::GetVolume().ToString($inv)
@@ -71,18 +111,33 @@ export interface VolumeState {
   muted: boolean;
 }
 
-/** OS master volume. Falls back to an in-memory value when the OS API is unavailable. */
+/** Chromium adds the USB id to the Windows name of an output: "Music (UR22C) (0499:172e)". */
+export const windowsOutputName = (label: string) => label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '');
+
+/** OS master volume (of the default output, or on Windows of a chosen one). Falls back to an in-memory value when the OS API is unavailable. */
 export class SystemVolume {
   private ps: ChildProcessWithoutNullStreams | null = null;
   private queue: ((line: string) => void)[] = [];
   private buf = '';
   state: VolumeState = { volume: 0.5, muted: false };
   available = true;
+  /** Windows: the output has answered, so `state` is its real volume. */
+  found = false;
+  private target = '';
+
+  /** Windows only: steer this output instead of the default one. */
+  setTarget(label: string): void {
+    const name = windowsOutputName(label);
+    if (name === this.target) return;
+    this.target = name;
+    this.found = false;
+    this.want = null;
+  }
 
   private startPs(): ChildProcessWithoutNullStreams | null {
     if (process.platform !== 'win32') return null;
     if (this.ps && !this.ps.killed) return this.ps;
-    const scriptFile = path.join(os.tmpdir(), 'tvbox-volume.ps1');
+    const scriptFile = path.join(os.tmpdir(), this.target ? 'tvbox-volume-output.ps1' : 'tvbox-volume.ps1');
     try {
       fs.writeFileSync(scriptFile, PS_SCRIPT.replace(/\r?\n/g, '\r\n'), 'utf-8');
     } catch {
@@ -118,14 +173,19 @@ export class SystemVolume {
   private psCommand(cmd: string): Promise<VolumeState | null> {
     const ps = this.startPs();
     if (!ps) return Promise.resolve(null);
+    const target = this.target;
     return new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), 8000);
       this.queue.push((line) => {
         clearTimeout(t);
+        // the output was changed meanwhile: this answer is about the previous one
+        if (target !== this.target) return resolve(null);
         const m = /^ok ([\d.]+) ([01])/.exec(line);
+        if (m) this.found = true;
+        else if (line === 'none') this.found = false;
         resolve(m ? { volume: Number(m[1]), muted: m[2] === '1' } : null);
       });
-      ps.stdin.write(cmd + '\r\n');
+      ps.stdin.write(`${cmd} ${target ? Buffer.from(target, 'utf-8').toString('base64') : '-'}\r\n`);
     });
   }
 

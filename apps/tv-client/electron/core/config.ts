@@ -32,6 +32,7 @@ function defaults(): TvConfig {
     audioOutput: null,
     independentVolume: 0.5,
     independentMuted: false,
+    independentDevice: false,
     lanDirect: false,
   };
 }
