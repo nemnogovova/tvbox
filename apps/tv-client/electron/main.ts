@@ -1,4 +1,5 @@
-import { app, BrowserWindow, clipboard, ipcMain, net, powerSaveBlocker, screen, session, type WebContents } from 'electron';
+import { showIndependent } from './core/independent-window';
+import { app, Menu, Tray, nativeImage, BrowserWindow, clipboard, ipcMain, net, powerSaveBlocker, screen, session, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -80,6 +81,7 @@ if (!app.requestSingleInstanceLock()) {
   void main();
 }
 
+let tray: Tray | null = null;
 let win: BrowserWindow | null = null;
 
 function send(channel: string, payload?: unknown): void {
@@ -274,9 +276,7 @@ async function main(): Promise<void> {
     if (!win || win.isDestroyed()) return;
     if (independent()) {
       if (!waiting()) {
-        win.setBounds(tvDisplay().bounds);
-        win.setAlwaysOnTop(true, 'screen-saver');
-        win.showInactive();
+        showIndependent(win, tvDisplay().bounds);
       }
       return;
     }
@@ -1191,13 +1191,8 @@ async function main(): Promise<void> {
     const target = fullscreen ? display.bounds : windowBounds(display);
     const b = win.getBounds();
     const here = b.x === target.x && b.y === target.y && b.width === target.width && b.height === target.height;
-    // Borderless full-display bounds + showInactive avoid activating the working desktop.
     if (independent()) {
-      win.setFocusable(false);
-      if (win.isFullScreen()) win.setFullScreen(false);
-      if (!here) win.setBounds(target);
-      win.setAlwaysOnTop(true, 'screen-saver');
-      if (restore || win.isVisible()) win.showInactive();
+      if (restore || win.isVisible()) showIndependent(win, target);
       return;
     }
     win.setFocusable(true);
@@ -1263,6 +1258,21 @@ async function main(): Promise<void> {
   };
   createWindow();
 
+  if (process.platform === 'win32') {
+    const icon = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png'));
+    tray = new Tray(icon.resize({ width: 32, height: 32 }));
+    tray.setToolTip('TVBox');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Показать TVBox', click: () => {
+        if (waiting()) tray?.displayBalloon({ title: 'TVBox', content: 'Подключите выбранный экран или смените его на пульте.' });
+        else showTvbox();
+      } },
+      { type: 'separator' },
+      { label: 'Выйти из TVBox', click: () => app.quit() },
+    ]));
+    tray.on('click', () => tray?.popUpContextMenu());
+  }
+
   app.on('second-instance', () => {
     if (!win) createWindow();
     else if (independent()) showTvbox();
@@ -1320,6 +1330,8 @@ async function main(): Promise<void> {
   app.on('before-quit', (e) => {
     if (quitting) return;
     quitting = true;
+    tray?.destroy();
+    tray = null;
     e.preventDefault();
     player.stop();
     conn.stop();
