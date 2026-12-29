@@ -84,6 +84,7 @@ export function ScreenPicker() {
   const [adding, setAdding] = useState(false);
   const p = useStore(s => s.presence);
   const conn = useStore(s => s.conn);
+  const local = useStore(s => s.link === 'loopback');
   const home = useStore(s => s.user?.homeName);
   const devices = p.televisions || [];
   return <>
@@ -98,7 +99,7 @@ export function ScreenPicker() {
           onClick={async () => { if (d.id === p.tvId || (await act(Events.TV_SWITCH, { tvId: d.id })).ok) setOpen(false); }}>
           <Monitor size={24} strokeWidth={1.8} className={d.id === p.tvId ? 'text-ember' : 'text-fg-muted'} />
           <span className="min-w-0 flex-1"><span className="block truncate font-bold">{d.name}</span>
-            <span className={cx('text-xs', d.online ? 'text-ok' : 'text-fg-dim')}>{d.online ? 'В сети' : 'Офлайн'}</span>
+            <span className={cx('text-xs', d.online ? 'text-ok' : 'text-fg-dim')}>{local && d.id === p.tvId ? 'На этом компьютере · напрямую' : d.online ? 'В сети' : 'Офлайн'}</span>
           </span>
           {d.id === p.tvId && <Check className="text-ember" size={18} />}
         </button>)}

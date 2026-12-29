@@ -144,6 +144,7 @@ export const Events = {
   // ---- local-first: phone ↔ TV straight over the home Wi-Fi ----
   DIRECT_OFFER: 'direct:offer', // tv -> server {urls, key}: where the TV listens on the LAN and the key tickets are signed with
   DIRECT_TICKET: 'direct:ticket', // remote -> server, ack {urls, ticket, exp}
+  DIRECT_INSTANCE: 'direct:instance',
   DIRECT_HELLO: 'direct:hello', // remote -> TV (direct) {ticket}
 
   // ---- misc ----

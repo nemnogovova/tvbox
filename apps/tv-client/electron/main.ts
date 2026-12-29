@@ -56,6 +56,7 @@ import QRCode from 'qrcode';
 import { SystemMonitor } from './core/monitor';
 import { IptvService, iptvProxyRoute } from './core/iptv';
 import { LOCAL_SERVER, lanAddress, startLocalServer, systemNics, type LocalServer } from './core/local-server';
+import { TvAudio } from './core/tv-audio';
 import { DirectServer } from './core/direct';
 import { HomeFeedService } from './core/home-feed';
 import { AndroidManager, WINDOW_TITLE as ANDROID_WINDOW, defaultRoot as androidRoot } from './core/android';
@@ -103,7 +104,7 @@ async function main(): Promise<void> {
   // everything that touches the OS goes through the platform adapter (Windows, Linux…)
   const platform = createPlatform();
   console.log(`[tv] platform: ${platform.name}${platform.desktop.available ? '' : ` (no desktop control: ${platform.desktop.failure})`}`);
-  const volume = platform.volume;
+  const independent = () => config.value.displayMode === 'independent';
   // Local mode: no internet server, this computer is the server for its home network (#17)
   let localServer: LocalServer | null = null;
   let localStarting: Promise<void> | null = null;
@@ -138,29 +139,37 @@ async function main(): Promise<void> {
   conn.mirror = (e, d) => BROADCAST.has(e) && direct.broadcast(e, d);
   const directUrls = () => {
     const ip = lanAddress(systemNics());
-    return ip && direct.port ? [`http://${ip}:${direct.port}`] : [];
+    return direct.lan && ip && direct.port ? [`http://${ip}:${direct.port}`] : [];
   };
-  const offerDirect = () => conn.emitEvent(Events.DIRECT_OFFER, direct.running ? { urls: directUrls(), key: direct.key } : { urls: [] });
+  const offerDirect = () => conn.emitEvent(Events.DIRECT_OFFER, direct.running ? { urls: directUrls(), key: direct.key, loopback: { port: direct.port, instance: direct.instance } } : { urls: [] });
   const applyDirect = async () => {
-    const want = !!config.value.lanDirect && config.value.serverUrl !== LOCAL_SERVER;
-    if (want && !direct.running) await direct.start().catch((e) => console.error('[tv] direct link', e));
-    else if (!want && direct.running) await direct.stop();
+    const want = config.value.serverUrl !== LOCAL_SERVER;
+    const lan = !!config.value.lanDirect;
+    if (direct.running && (!want || direct.lan !== lan)) await direct.stop();
+    if (want && !direct.running) {
+      try {
+        await direct.start(lan ? undefined : 0, lan, new URL(config.value.serverUrl).origin);
+      } catch (e) { console.error('[tv] direct link', e); }
+    }
     offerDirect();
   };
   conn.on('identity', () => direct.revoke());
   conn.on('online', offerDirect);
   void applyDirect();
-  const youtube = new YouTubeController(() => win, db);
+  const youtube = new YouTubeController(() => win, db, independent);
   youtube.setSponsorMode(config.value.sponsorSkip || 'button');
   /** Where TVBox is shown: the main screen (appliance) or the TV next to the monitor (second screen). */
   const placement = () => pickPlacement(screen.getAllDisplays(), screen.getPrimaryDisplay().id, config.value.displayMode, config.value.displayId);
   const tvDisplay = () => placement().display;
+  const waiting = () => independent() && !placement().fullscreen;
+  const volume = new TvAudio(config, platform.volume, () => waiting() ? null : (tvDisplay().label || ''), () => win?.webContents);
+  youtube.on('view', (wc: WebContents) => volume.attach(wc));
   /** What the TVBox page needs to draw itself (interface size). */
   /** Guest jukebox: the QR in the corner of the TV (only while the server can take the guests' songs) */
   let party: (PartyState & { qr: string }) | null = null;
   const ui = (): TvUi => ({
     scale: clampScale(config.value.uiScale ?? 1),
-    windowed: !placement().fullscreen,
+    windowed: !independent() && !placement().fullscreen,
     party: party && conn.status().conn === 'online' ? { url: party.url, code: party.code, qr: party.qr } : null,
   });
   // YouTube videos in the screensaver play in the TVBox page itself: no ads there either
@@ -216,7 +225,7 @@ async function main(): Promise<void> {
     music,
     send,
     setFullscreen: (v) => {
-      if (!win) return true;
+      if (!win || independent()) return true;
       const next = v ?? !win.isFullScreen();
       win.setFullScreen(next);
       return next;
@@ -261,6 +270,14 @@ async function main(): Promise<void> {
   };
   const showTvbox = () => {
     if (!win || win.isDestroyed()) return;
+    if (independent()) {
+      if (!waiting()) {
+        win.setBounds(tvDisplay().bounds);
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.showInactive();
+      }
+      return;
+    }
     if (topmostTimer) clearTimeout(topmostTimer);
     win.setAlwaysOnTop(true, 'screen-saver');
     if (win.isMinimized()) win.restore();
@@ -281,7 +298,7 @@ async function main(): Promise<void> {
   };
   /** while a program starts, TVBox's "starting…" screen stays over everything */
   let covering = false;
-  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps);
+  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps, independent);
   apps.on('cover', (on: boolean) => {
     if (!win || win.isDestroyed()) return;
     covering = on;
@@ -497,12 +514,12 @@ async function main(): Promise<void> {
   /** D-pad from the remote: YouTube, the program in front, or TVBox's own player. */
   const nav = (key: NavKey): Ack<unknown> => {
     // Android: its own keys (the remote's "home" still brings TVBox back, like for any program)
-    if (androidInFront() && !win?.isFocused()) {
+    if (!independent() && androidInFront() && !win?.isFocused()) {
       if (key === 'home') android.hide();
       else android.nav(key);
       return ok();
     }
-    if (apps.appInFront && !win?.isFocused()) {
+    if (!independent() && apps.appInFront && !win?.isFocused()) {
       if (key === 'home') {
         void apps.focus('tvbox');
         return ok();
@@ -549,8 +566,8 @@ async function main(): Promise<void> {
     if (cmd.type === 'NAV') return nav(cmd.key);
     if (cmd.type === 'TEXT') {
       const text = String(cmd.text || '').slice(0, 2000);
-      if (androidInFront() && !win?.isFocused()) void android.text(text);
-      else if (apps.appInFront && !win?.isFocused()) desktop.text(text);
+      if (!independent() && androidInFront() && !win?.isFocused()) void android.text(text);
+      else if (!independent() && apps.appInFront && !win?.isFocused()) desktop.text(text);
       else if (player.youtubeOpen) youtube.type(text);
       else return { ok: false, error: 'nothing_to_type_into' };
       return ok();
@@ -695,12 +712,13 @@ async function main(): Promise<void> {
   });
   const settingsInfo = async (): Promise<TvSettings> => ({
     ...config.settings(),
+    ...volume.settings(),
     youtubeSignedIn: await youtube.signedIn().catch(() => false),
     indexerStatus: await indexer.status(false),
     version: app.getVersion(),
     displays: describeDisplays(screen.getAllDisplays(), screen.getPrimaryDisplay().id),
     server: config.value.serverUrl === LOCAL_SERVER ? { mode: 'local', url: localServer?.publicUrl || '' } : { mode: 'cloud', url: config.value.serverUrl },
-    lanDirectInfo: direct.running ? { port: direct.port, clients: direct.clients, urls: directUrls() } : null,
+    lanDirectInfo: direct.running && direct.lan ? { port: direct.port, clients: direct.clients, urls: directUrls() } : null,
   });
   // the owner moves the TV between the internet server and "home network only": it shows a new QR
   conn.handle(Events.TV_SERVER_SET, (p) => {
@@ -711,12 +729,16 @@ async function main(): Promise<void> {
     // answer first: the connection this request came by is about to close
     setTimeout(() => {
       config.update({ serverUrl: next, token: '' });
+      direct.revoke();
       startConnection();
       void applyDirect();
     }, 400);
     return ok();
   });
-  conn.handle(Events.TV_SETTINGS_GET, async () => ok(await settingsInfo()));
+  conn.handle(Events.TV_SETTINGS_GET, async () => {
+    await volume.discover();
+    return ok(await settingsInfo());
+  });
   conn.handle(Events.TV_SETTINGS_UPDATE, async (p) => {
     const patch: Partial<TvSettings> = {};
     if (typeof p.tmdbApiKey === 'string') patch.tmdbApiKey = p.tmdbApiKey.trim();
@@ -732,17 +754,35 @@ async function main(): Promise<void> {
     }
     if (p.sponsorSkip === 'off' || p.sponsorSkip === 'button' || p.sponsorSkip === 'auto') patch.sponsorSkip = p.sponsorSkip as SponsorSkipMode;
     if (p.uiScale !== undefined) patch.uiScale = clampScale(p.uiScale);
-    if (p.displayMode === 'appliance' || p.displayMode === 'screen') patch.displayMode = p.displayMode as DisplayMode;
+    if (p.displayMode === 'appliance' || p.displayMode === 'screen' || p.displayMode === 'independent') patch.displayMode = p.displayMode as DisplayMode;
     if (typeof p.displayId === 'number' && isFinite(p.displayId)) patch.displayId = p.displayId;
+    if (patch.displayMode === 'independent' && patch.displayId === undefined) {
+      const chosen = pickPlacement(screen.getAllDisplays(), screen.getPrimaryDisplay().id, 'screen', config.value.displayId);
+      patch.displayId = chosen.fullscreen ? chosen.display.id : undefined;
+    }
+    if (p.audioOutput === null) patch.audioOutput = null;
+    else if (p.audioOutput !== undefined) {
+      await volume.discover();
+      const id = (p.audioOutput as { id?: unknown })?.id;
+      const output = volume.settings().audioOutputs?.find(o => o.id === id);
+      if (!output) return { ok: false, error: 'audio_unavailable' };
+      patch.audioOutput = output;
+    }
     if (typeof p.lanDirect === 'boolean') patch.lanDirect = p.lanDirect;
     const before = config.settings();
     config.update(patch);
     if (patch.sponsorSkip) youtube.setSponsorMode(patch.sponsorSkip);
     if (patch.uiScale !== undefined) send('tv:ui', ui());
-    if (patch.displayMode !== undefined || patch.displayId !== undefined) placeWindow();
+    if (patch.displayMode !== undefined || 'displayId' in patch) placeWindow();
+    if ('audioOutput' in patch || patch.displayMode !== undefined || 'displayId' in patch) {
+      volume.apply();
+      await volume.discover();
+      await volume.refresh();
+      player.emit('state', player.state());
+    }
     tmdb.configure(config.value.tmdbApiKey, config.value.language);
     if (patch.autostart !== undefined) applyAutostart();
-    if (patch.lanDirect !== undefined) await applyDirect();
+    if (patch.lanDirect !== undefined) setTimeout(() => void applyDirect(), 500);
     if (patch.mediaDirs || patch.downloadDir) void library.scan();
     if ((patch.tmdbApiKey !== undefined && patch.tmdbApiKey !== before.tmdbApiKey) || (patch.language && patch.language !== before.language)) {
       library.retryTmdb();
@@ -1061,6 +1101,9 @@ async function main(): Promise<void> {
   ipcMain.handle('tv:move', (e, move) => {
     if (e.sender === win?.webContents) conn.moveScreen(move === true);
   });
+  ipcMain.on('tv:outputs-changed', e => {
+    if (e.sender === win?.webContents) void volume.discover();
+  });
   ipcMain.handle('tv:status', () => conn.status());
   ipcMain.on('tv:launch-cancel', () => {
     covering = false;
@@ -1083,6 +1126,8 @@ async function main(): Promise<void> {
       const next = u === LOCAL_SERVER ? LOCAL_SERVER : u === 'cloud' ? DEFAULT_SERVER_URL : /^https?:\/\//.test(u) ? u : `https://${u}`;
       if (next !== config.value.serverUrl) {
         config.update({ serverUrl: next, token: '' });
+        direct.revoke();
+        void applyDirect();
         startConnection();
       }
     }
@@ -1122,21 +1167,54 @@ async function main(): Promise<void> {
 
   // ------------------------------------------------------------------ window
   /** Move the window to its screen (mode changed, the TV was plugged in or out). */
+  let fullscreenTimer: NodeJS.Timeout | undefined;
+  let hiddenForDisplay = false;
   const placeWindow = () => {
     if (!win || win.isDestroyed()) return;
+    clearTimeout(fullscreenTimer);
+    if (topmostTimer) clearTimeout(topmostTimer);
     const { display, fullscreen } = placement();
+    if (independent() && fullscreen && config.value.displayId == null) config.update({ displayId: display.id });
+    wasFullscreen = fullscreen;
+    send('tv:ui', ui());
+    volume.apply();
+    if (waiting()) {
+      hiddenForDisplay = true;
+      win.hide();
+      if (player.isPlaying) void player.control({ type: 'PAUSE' });
+      return;
+    }
+    const restore = hiddenForDisplay;
+    hiddenForDisplay = false;
     const target = fullscreen ? display.bounds : windowBounds(display);
     const b = win.getBounds();
-    const here = b.x >= display.bounds.x && b.x < display.bounds.x + display.bounds.width && b.y >= display.bounds.y && b.y < display.bounds.y + display.bounds.height;
-    send('tv:ui', ui());
+    const here = b.x === target.x && b.y === target.y && b.width === target.width && b.height === target.height;
+    // Borderless full-display bounds + showInactive avoid activating the working desktop.
+    if (independent()) {
+      win.setFocusable(false);
+      if (win.isFullScreen()) win.setFullScreen(false);
+      if (!here) win.setBounds(target);
+      win.setAlwaysOnTop(true, 'screen-saver');
+      if (restore || win.isVisible()) win.showInactive();
+      return;
+    }
+    win.setFocusable(true);
+    win.setAlwaysOnTop(false);
+    if (restore) win.showInactive();
     if (here && win.isFullScreen() === fullscreen) return;
-    wasFullscreen = fullscreen;
     if (win.isFullScreen()) win.setFullScreen(false);
     win.setBounds(target);
-    if (fullscreen) setTimeout(() => win && !win.isDestroyed() && win.setFullScreen(true), 150);
+    if (fullscreen) fullscreenTimer = setTimeout(() => win && !win.isDestroyed() && !independent() && win.setFullScreen(true), 150);
   };
-  screen.on('display-added', () => setTimeout(placeWindow, 800));
-  screen.on('display-removed', () => setTimeout(placeWindow, 800));
+  let displayTimer: NodeJS.Timeout | undefined;
+  const displaysChanged = () => {
+    if (independent()) placeWindow();
+    clearTimeout(displayTimer);
+    displayTimer = setTimeout(() => { placeWindow(); void volume.discover(); }, 750);
+  };
+  screen.on('display-added', displaysChanged);
+  screen.on('display-removed', displaysChanged);
+  screen.on('display-metrics-changed', displaysChanged);
 
   const createWindow = () => {
     const { display, fullscreen } = placement();
@@ -1147,7 +1225,8 @@ async function main(): Promise<void> {
       y: bounds.y,
       width: bounds.width,
       height: bounds.height,
-      fullscreen,
+      fullscreen: fullscreen && !independent(),
+      focusable: !independent(),
       frame: false,
       autoHideMenuBar: true,
       backgroundColor: '#05060a',
@@ -1162,7 +1241,12 @@ async function main(): Promise<void> {
         autoplayPolicy: 'no-user-gesture-required',
       },
     });
-    win.once('ready-to-show', () => win?.show());
+    volume.attach(win.webContents);
+    win.once('ready-to-show', () => {
+      if (!independent()) return win?.show();
+      hiddenForDisplay = true;
+      placeWindow();
+    });
     win.on('closed', () => (win = null));
     // keep the TV window on top of everything else
     win.webContents.on('before-input-event', (e, input) => {
@@ -1179,6 +1263,7 @@ async function main(): Promise<void> {
 
   app.on('second-instance', () => {
     if (!win) createWindow();
+    else if (independent()) showTvbox();
     else {
       if (win.isMinimized()) win.restore();
       win.show();
@@ -1200,6 +1285,7 @@ async function main(): Promise<void> {
   }, 30_000);
   void volume.refresh().then(() => player.emit('state', player.state()));
   setInterval(() => {
+    if (independent() && !waiting()) void volume.discover();
     const before = { ...volume.state };
     void volume.refresh().then((v) => {
       if (v.volume !== before.volume || v.muted !== before.muted) conn.emitEvent(Events.PLAYER_STATE, player.state());
@@ -1243,7 +1329,7 @@ async function main(): Promise<void> {
     monitor.dispose();
     iptv.dispose();
     apps.dispose();
-    volume.dispose();
+    platform.volume.dispose();
     server.close();
     db.close();
     void torrents.destroy().finally(() => app.exit(0));

@@ -39,4 +39,6 @@ const api: TvBridge = {
   onHome: on('tv:home'),
 };
 
+navigator.mediaDevices?.addEventListener('devicechange', () => ipcRenderer.send('tv:outputs-changed'));
+
 contextBridge.exposeInMainWorld('tvbox', api);

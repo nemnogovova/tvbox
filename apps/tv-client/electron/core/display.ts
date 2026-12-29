@@ -23,8 +23,12 @@ export interface Placement {
  */
 export function pickPlacement(displays: DisplayLike[], primaryId: number, mode: DisplayMode | undefined, displayId?: number): Placement {
   const primary = displays.find((d) => d.id === primaryId) || displays[0];
-  if (mode !== 'screen') return { display: primary, fullscreen: true };
+  if (mode !== 'screen' && mode !== 'independent') return { display: primary, fullscreen: true };
   const chosen = displayId !== undefined ? displays.find((d) => d.id === displayId) : undefined;
+  // A pinned screen disappearing must not move playback to a different monitor.
+  if (mode === 'independent' && displayId !== undefined && (!chosen || chosen.id === primary.id)) {
+    return { display: primary, fullscreen: false };
+  }
   if (chosen && (chosen.id !== primary.id || displays.length === 1)) return { display: chosen, fullscreen: chosen.id !== primary.id };
   // the largest of the other screens is most likely the TV
   const others = displays.filter((d) => d.id !== primary.id).sort((a, b) => b.size.width * b.size.height - a.size.width * a.size.height);

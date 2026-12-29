@@ -53,7 +53,7 @@ export interface StoreState {
   serverUrl: string;
   conn: ConnStatus;
   /** 'direct': commands go straight to the TV over the home Wi-Fi (local-first) */
-  link: 'server' | 'direct';
+  link: 'server' | 'direct' | 'loopback';
   auth: AuthState;
   user: User | null;
   authError: string | null;
@@ -128,6 +128,7 @@ export function toast(message: string, kind: ToastKind = 'info', ms = 3500): voi
 }
 
 const ERROR_TEXT: Record<string, string> = {
+  audio_unavailable: 'Выход отключён. Обновите список устройств.',
   tv_offline: 'Телевизор не в сети',
   tv_timeout: 'Телевизор не ответил',
   forbidden: 'Недостаточно прав',
@@ -343,7 +344,8 @@ export function connect(): void {
   s.on(Events.SYNC, (p: SyncPayload) => {
     const prev = get().user;
     const switched = get().presence.tvId !== p.presence.tvId || prev?.homeId !== p.user?.homeId;
-    if (switched) {
+    const accessChanged = prev?.role !== p.user?.role || p.admin?.dictatorMode !== get().admin?.dictatorMode;
+    if (switched || accessChanged) {
       dropDirect();
       setPref('selectedTv', p.presence.tvId || 'main');
     }
@@ -361,7 +363,7 @@ export function connect(): void {
       party: p.party ?? null,
     });
     // another home: its TV has its own music servers
-    if (switched && prev) {
+    if ((switched || accessChanged) && prev) {
       set({ musicSources: null });
       loadMusicSources();
       void setupDirect();
@@ -371,6 +373,7 @@ export function connect(): void {
   });
   tvEvents(s);
   s.on(Events.PARTY, (p: PartyState | null) => set({ party: p || null }));
+  s.on(Events.DIRECT_OFFER, () => void setupDirect());
   s.on(Events.PRESENCE, (p: PresenceInfo) => {
     const was = get().presence.tvConnected;
     // the server lost the TV (its internet), the phone still has it over the Wi-Fi
@@ -392,6 +395,7 @@ export function connect(): void {
   s.on(Events.ERROR, (e: { message?: string }) => e?.message && toast(e.message, 'error'));
   s.on(Events.KICKED, (e: { reason: string }) => {
     if (e?.reason === 'removed') {
+      dropDirect();
       setToken(null);
       set({ auth: 'anon', user: null, kickedReason: 'Доступ к аккаунту закрыт администратором сервера' });
     }
@@ -420,8 +424,8 @@ function tvEvents(s: Socket): void {
 // ---------------------------------------------------------------------------
 // The server vouches for who we are (a short ticket signed with the TV's key); then commands,
 // the touchpad and the TV's state go phone ↔ TV directly — faster, and the remote keeps working
-// when the internet drops. A web page served over https can't open plain ws:// to the flat's
-// network, so this is for the Android app (and for the remote opened from the TV in local mode).
+// when the internet drops. Desktop browsers also try the TV's loopback listener.
+// An HTTPS remote never tries a plain WebSocket on another machine.
 
 const DIRECT_EVENTS = new Set<string>([...TV_REQUEST_EVENTS, Events.INPUT]);
 let direct: Socket | null = null;
@@ -444,14 +448,16 @@ export function dropDirect(): void {
   if (get().link !== 'server') set({ link: 'server', conn: socket?.connected ? 'online' : 'offline', ...(serverPresence ? { presence: serverPresence } : {}) });
 }
 
-const canDirect = () => isNative() || (typeof location !== 'undefined' && location.protocol === 'http:');
+// Only try the advertised loopback port in a desktop browser. The desktop app
+// identifies itself before receiving the short-lived direct control ticket.
+const desktopBrowser = () => !isNative() && !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 
-function hello(s: Socket): void {
+function hello(s: Socket, local: boolean): void {
   s.timeout(4000).emit(Events.DIRECT_HELLO, { ticket: directTicket }, (err: Error | null, res: Ack<unknown>) => {
     if (direct !== s) return;
     if (!err && res?.ok) {
       directOk = true;
-      set({ link: 'direct', conn: 'online', presence: { ...get().presence, tvConnected: true } });
+      set({ link: local ? 'loopback' : 'direct', conn: 'online', presence: { ...get().presence, tvConnected: true } });
     } else {
       // the TV restarted with a new key, or the ticket ran out while the phone slept
       dropDirect();
@@ -461,21 +467,26 @@ function hello(s: Socket): void {
 }
 
 export async function setupDirect(): Promise<void> {
-  if (!canDirect() || !socket?.connected || get().auth !== 'authed') return;
+  if (!socket?.connected || get().auth !== 'authed') return;
   const id = ++directTry;
   const r = await request<DirectInfo>(Events.DIRECT_TICKET, {}, 5000);
   if (id !== directTry) return;
-  if (!r.ok || !r.data?.urls?.length) return dropDirect();
-  directTicket = r.data.ticket;
-  // already linked: just show the TV the fresh ticket
-  if (direct?.connected) return hello(direct);
+  if (!r.ok || !r.data) return dropDirect();
+  const { loopback, urls, ticket } = r.data;
+  const candidates: { url: string; instance?: string }[] = [];
+  if (loopback && desktopBrowser()) candidates.push({ url: 'http://127.0.0.1:' + loopback.port, instance: loopback.instance });
+  if (isNative() || location.protocol === 'http:') candidates.push(...urls.map(url => ({ url })));
   dropDirect();
+  directTicket = ticket;
   const mine = ++directTry;
-  for (const url of r.data.urls) {
-    const s = io(url, { transports: ['websocket'], reconnection: true, reconnectionDelay: 1000, reconnectionDelayMax: 5000, timeout: 2500 });
+  for (const { url, instance } of candidates) {
+    const s = io(url, { transports: ['websocket'], forceNew: true, reconnection: !instance, timeout: instance ? 12000 : 2500 });
     const reached = await new Promise<boolean>((resolve) => {
-      s.once('connect', () => resolve(true));
-      s.once('connect_error', () => resolve(false));
+      const timeout = setTimeout(() => resolve(false), instance ? 12500 : 3000);
+      const finish = (ok: boolean) => { clearTimeout(timeout); resolve(ok); };
+      if (instance) s.once(Events.DIRECT_INSTANCE, value => finish(value === instance));
+      else s.once('connect', () => finish(true));
+      s.once('connect_error', () => finish(false));
     });
     if (mine !== directTry) {
       s.disconnect();
@@ -491,15 +502,15 @@ export async function setupDirect(): Promise<void> {
     tvEvents(s);
     // the server is away: the TV's own notices still arrive this way
     s.on(Events.TOAST, (t: { kind?: ToastKind; message: string }) => !socket?.connected && t?.message && toast(t.message, t.kind || 'info'));
-    s.on('connect', () => hello(s));
+    if (!instance) s.on('connect', () => hello(s, false));
     s.on('disconnect', (reason) => {
       if (direct !== s) return;
       directOk = false;
       set({ link: 'server', conn: socket?.connected ? 'online' : 'offline', ...(serverPresence ? { presence: serverPresence } : {}) });
       // the TV ended it (the ticket ran out / the TV restarted): get a new one from the server
-      if (reason === 'io server disconnect') setTimeout(() => void setupDirect(), 500);
+      if (instance || reason === 'io server disconnect') setTimeout(() => { if (direct === s) void setupDirect(); }, 500);
     });
-    hello(s);
+    hello(s, !!instance);
     return;
   }
 }

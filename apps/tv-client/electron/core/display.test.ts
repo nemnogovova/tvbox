@@ -31,6 +31,13 @@ describe('display placement', () => {
     expect(pickPlacement([laptop], 1, 'screen', 1)).toEqual({ display: laptop, fullscreen: false });
   });
 
+  it('never substitutes the work monitor or another display for a pinned independent TV', () => {
+    expect(pickPlacement([laptop, tv, small], 1, 'independent', 2)).toEqual({ display: tv, fullscreen: true });
+    expect(pickPlacement([laptop, small], 1, 'independent', 2).fullscreen).toBe(false);
+    expect(pickPlacement([laptop, tv], 2, 'independent', 2).fullscreen).toBe(false);
+    expect(pickPlacement([laptop], 1, 'independent').fullscreen).toBe(false);
+  });
+
   it('window bounds stay inside the display', () => {
     const b = windowBounds(tv);
     expect(b.x).toBeGreaterThanOrEqual(1920);

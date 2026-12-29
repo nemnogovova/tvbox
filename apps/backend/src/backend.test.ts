@@ -351,6 +351,21 @@ describe('socket hub', () => {
     expect(await emitAck(guest, Events.DIRECT_TICKET)).toEqual({ ok: false, error: 'no_direct' });
   });
 
+  it('advertises only the selected loopback instance without enabling LAN access', async () => {
+    const tv = await pairedTv();
+    const { s } = await remote('g-owner');
+    const loopback = { port: 23145, instance: 'f'.repeat(48) };
+    const key = 'b'.repeat(64);
+    const ready = next(s, Events.DIRECT_OFFER);
+    tv.emit(Events.DIRECT_OFFER, { key, urls: [], loopback });
+    expect(await ready).toEqual({});
+    expect(await emitAck(s, Events.DIRECT_TICKET)).toMatchObject({ ok: true, data: { urls: [], loopback } });
+    const invalid = next(s, Events.DIRECT_OFFER);
+    tv.emit(Events.DIRECT_OFFER, { key, urls: [], loopback: { ...loopback, port: 80 } });
+    await invalid;
+    expect(await emitAck(s, Events.DIRECT_TICKET)).toMatchObject({ ok: false });
+  });
+
   it('caches TV broadcasts and sends them in SYNC', async () => {
     const tv = await pairedTv();
     const { s: owner } = await remote('g-owner');

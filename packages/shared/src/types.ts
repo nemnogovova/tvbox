@@ -373,6 +373,7 @@ export const DEFAULT_IDLE_SETTINGS: IdleSettings = {
 // ---------------------------------------------------------------------------
 
 export interface DirectInfo {
+  loopback?: { port: number; instance: string };
   /** ws addresses of the TV in the home network, best first */
   urls: string[];
   ticket: string;
@@ -402,6 +403,14 @@ export interface TvSettings {
   displayId?: number;
   /** Read-only: screens connected to the TV PC */
   displays?: DisplayInfo[];
+  /** A physical output, never the Windows default/communications alias. */
+  audioOutput?: { id: string; label: string } | null;
+  audioOutputs?: { id: string; label: string }[];
+  audioStatus?: 'ready' | 'no_screen' | 'no_output' | 'failed';
+  audioDefault?: string;
+  audioCurrent?: string;
+  independentVolume?: number;
+  independentMuted?: boolean;
   /** Phones on the same Wi-Fi control the TV directly, not through the internet server */
   lanDirect?: boolean;
   /** Read-only: the direct link is listening (port), how many phones use it */
@@ -416,7 +425,7 @@ export interface TvSettings {
  * screen    — the PC stays a PC: TVBox opens full screen on another display (the TV on HDMI),
  *             the main monitor, mouse and keyboard stay free for work.
  */
-export type DisplayMode = 'appliance' | 'screen';
+export type DisplayMode = 'appliance' | 'screen' | 'independent';
 
 export interface DisplayInfo {
   id: number;

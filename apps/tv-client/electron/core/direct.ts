@@ -51,6 +51,8 @@ const ALLOWED = new Set<string>([...TV_REQUEST_EVENTS, ...TV_STREAM_EVENTS]);
 
 export class DirectServer {
   /** a fresh key every start: tickets of an earlier run stop working */
+  readonly instance = crypto.randomBytes(24).toString('hex');
+  lan = false;
   private secret = crypto.randomBytes(32).toString('hex');
   get key() { return this.secret; }
 
@@ -75,7 +77,7 @@ export class DirectServer {
     return this.io ? this.io.of('/').sockets.size : 0;
   }
 
-  async start(port = DIRECT_PORT): Promise<number> {
+  async start(port = DIRECT_PORT, lan = false, webOrigin?: string): Promise<number> {
     if (this.io) return this.port;
     for (const p of [port, port + 1, port + 2, 0]) {
       const server = http.createServer((_req, res) => {
@@ -84,16 +86,19 @@ export class DirectServer {
       try {
         await new Promise<void>((resolve, reject) => {
           server.once('error', reject);
-          server.listen(p, '0.0.0.0', () => resolve());
+          server.listen(p, lan ? '0.0.0.0' : '127.0.0.1', () => resolve());
         });
       } catch {
         server.close();
         continue;
       }
+      this.lan = lan;
       this.http = server;
       this.port = (server.address() as { port: number }).port;
-      // phones open the remote from the server's address or the app: any origin, the ticket is the check
-      this.io = new Server(server, { cors: { origin: true }, maxHttpBufferSize: 4e6, pingInterval: 10000, pingTimeout: 8000 });
+      // The browser-only listener also checks the TV server origin. LAN clients may use the native app.
+      this.io = new Server(server, {
+        allowRequest: (req, done) => done(null, lan || !webOrigin || req.headers.origin === webOrigin),
+        cors: { origin: lan || !webOrigin ? true : webOrigin }, maxHttpBufferSize: 4e6, pingInterval: 10000, pingTimeout: 8000 });
       this.io.on('connection', (s) => this.attach(s));
       this.log(`[direct] listening on ${this.port}`);
       return this.port;
@@ -102,8 +107,11 @@ export class DirectServer {
   }
 
   private attach(s: Socket): void {
+    s.emit(Events.DIRECT_INSTANCE, this.instance);
+    let expiry: NodeJS.Timeout | undefined;
     let who: DirectTicket | null = null;
     const hello = setTimeout(() => !who && s.disconnect(true), 5000);
+    s.once('disconnect', () => { clearTimeout(hello); clearTimeout(expiry); });
     s.on(Events.DIRECT_HELLO, (p: { ticket?: string }, ack?: (r: Ack<unknown>) => void) => {
       who = verifyTicket(this.key, String(p?.ticket || ''));
       clearTimeout(hello);
@@ -112,14 +120,15 @@ export class DirectServer {
       else {
         s.join('remotes');
         // the ticket runs out: the phone asks the server for a new one and comes back
-        setTimeout(() => s.disconnect(true), Math.max(1000, who.x - Date.now()));
+        clearTimeout(expiry);
+        expiry = setTimeout(() => s.disconnect(true), Math.max(1, who.x - Date.now()));
       }
     });
     s.onAny((event: string, data: unknown, ...rest: unknown[]) => {
       if (event === Events.DIRECT_HELLO) return;
       const ack = [data, ...rest].reverse().find((a) => typeof a === 'function') as ((r: Ack<unknown>) => void) | undefined;
       const answer = (r: Ack<unknown>) => typeof ack === 'function' && ack(r);
-      if (!who) return answer({ ok: false, error: 'unauthorized' });
+      if (!who || who.x <= Date.now()) return answer({ ok: false, error: 'unauthorized' });
       if (!ALLOWED.has(event)) return answer({ ok: false, error: 'not_direct' });
       if (!canPerformEvent(who.r, event, !!who.d)) return answer({ ok: false, error: who.r === 'guest' && who.d ? 'dictator_mode' : 'forbidden' });
       const h = this.handler(event);

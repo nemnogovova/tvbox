@@ -87,6 +87,7 @@ export class AppLauncher extends EventEmitter {
     private readonly restoreTvbox: () => void,
     /** Where the programs come from (the platform adapter) */
     private readonly source: AppSource,
+    private readonly independent = () => false,
   ) {
     super();
     const cached = db.getJson<AppEntry[]>('apps:cache');
@@ -473,6 +474,7 @@ export class AppLauncher extends EventEmitter {
 
   private showTvbox(): void {
     this.restoreTvbox();
+    if (this.independent()) return;
     const own = this.tvboxHwnd();
     if (own) void this.helper.focus(own);
   }
@@ -579,7 +581,7 @@ export class AppLauncher extends EventEmitter {
 
       this.state = {
         windows,
-        tvboxForeground: !fg || fg.hwnd === own,
+        tvboxForeground: !fg || fg.hwnd === own || (this.independent() && !owner(fg.hwnd)),
         launching: this.state.launching,
       };
       this.publish();

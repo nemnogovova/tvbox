@@ -1,0 +1,207 @@
+import type { WebContents, WebFrameMain } from 'electron';
+import type { TvSettings } from '@tvbox/shared';
+import type { ConfigStore } from './config';
+import type { SystemVolume } from './system';
+
+type Output = NonNullable<TvSettings['audioOutput']>;
+type Devices = { outputs: Output[]; defaultLabel: string };
+type Route = { output: Output | null; level: number; blocked: boolean; independent: boolean };
+
+export function selectOutput(outputs: Output[], saved: Output | null | undefined, screenLabel: string): Output | null {
+  if (saved) {
+    const exact = outputs.find(o => o.id === saved.id);
+    if (exact) return exact;
+  }
+  // Chromium IDs are origin-specific. After a port change only use an unambiguous label.
+  const matches = outputs.filter(o => saved ? o.label === saved.label :
+    !!screenLabel && o.label.split(' (')[0].trim().toLowerCase() === screenLabel.trim().toLowerCase());
+  return matches.length === 1 ? matches[0] : null;
+}
+
+// Executed inside each media document. No Node APIs, credentials or microphone requests.
+async function devices(): Promise<Devices> {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput');
+  return {
+    outputs: all.filter(d => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && d.label)
+      .map(d => ({ id: d.deviceId, label: d.label })),
+    defaultLabel: all.find(d => d.deviceId === 'default')?.label || '',
+  };
+}
+
+async function applyMediaRoute(next: Route): Promise<boolean> {
+  const page = window as Window & { __tvboxRoute?: (next: Route) => Promise<boolean> };
+  if (!page.__tvboxRoute) {
+    let route: Route;
+    let sink: string | null = '';
+    let generation = 0;
+    let chosenId: string | undefined;
+    const originals = new WeakMap<HTMLMediaElement, number>();
+    const queue = new WeakMap<HTMLMediaElement, Promise<boolean>>();
+    const elements = () => Array.from(document.querySelectorAll<HTMLMediaElement>('video,audio'));
+    const level = (el: HTMLMediaElement) => {
+      if (!route.independent) return;
+      const value = !route.blocked && sink && el.sinkId === sink ? route.level : 0;
+      if (Math.abs(el.volume - value) > 0.0001) el.volume = value;
+    };
+    const bind = (el: HTMLMediaElement): Promise<boolean> => {
+      if (!route.independent && !originals.has(el)) return Promise.resolve(true);
+      if (!originals.has(el)) originals.set(el, el.volume);
+      level(el);
+      const run = async () => {
+        const rev = generation;
+        try {
+          if (sink !== null && el.sinkId !== sink) {
+            el.volume = 0;
+            await el.setSinkId(sink);
+          }
+          if (rev !== generation) return true;
+          if (!route.independent && originals.has(el)) {
+            el.volume = originals.get(el) ?? 1;
+            originals.delete(el);
+          } else level(el);
+          return true;
+        } catch {
+          el.volume = 0;
+          return false;
+        }
+      };
+      const pending = (queue.get(el) || Promise.resolve(true)).then(run);
+      queue.set(el, pending);
+      return pending;
+    };
+    const onMedia = (e: Event) => {
+      if (!(e.target instanceof HTMLMediaElement)) return;
+      if (e.type === 'volumechange') level(e.target);
+      else void bind(e.target);
+    };
+    for (const event of ['play','loadstart','loadedmetadata','volumechange']) document.addEventListener(event, onMedia, true);
+    new MutationObserver(records => {
+      if (!route.independent) return;
+      for (const record of records) for (const node of Array.from(record.addedNodes)) {
+        if (node instanceof HTMLMediaElement) void bind(node);
+        else if (node instanceof Element) node.querySelectorAll<HTMLMediaElement>('audio,video').forEach(el => void bind(el));
+      }
+    }).observe(document, { childList: true, subtree: true });
+    page.__tvboxRoute = async update => {
+      const rev = ++generation;
+      route = update;
+      if (!route.independent) sink = '';
+      else if (!route.output || route.blocked) sink = null;
+      else if (!sink || chosenId !== route.output.id) {
+        chosenId = route.output.id;
+        sink = null;
+        elements().forEach(level);
+        const all = await navigator.mediaDevices.enumerateDevices();
+        if (rev !== generation) return true;
+        const physical = all.filter(d => d.kind === 'audiooutput' && d.deviceId && !['default','communications'].includes(d.deviceId));
+        const named = physical.filter(d => d.label === update.output!.label);
+        sink = physical.find(d => d.deviceId === update.output!.id)?.deviceId || (named.length === 1 ? named[0].deviceId : null);
+      }
+      const ok = await Promise.all(elements().map(bind));
+      return (!route.independent || route.blocked || !!sink) && ok.every(Boolean);
+    };
+  }
+  return page.__tvboxRoute(next);
+}
+
+export class TvAudio {
+  private views = new Set<WebContents>();
+  private available: Devices = { outputs: [], defaultLabel: '' };
+  private generation = 0;
+  private failed = false;
+  private lastOutput: string | undefined;
+  private managed = false;
+  private refreshing?: Promise<void>;
+  constructor(private config: ConfigStore, private system: SystemVolume, private screen: () => string | null,
+    private main: () => WebContents | undefined) {}
+
+  get independent() { return this.config.value.displayMode === 'independent'; }
+  get state() {
+    return this.independent ? { volume: this.config.value.independentVolume ?? 0.5, muted: !!this.config.value.independentMuted } : this.system.state;
+  }
+  private get output() {
+    return selectOutput(this.available.outputs, this.config.value.audioOutput, this.screen() || '');
+  }
+  settings(): Partial<TvSettings> {
+    return { audioOutputs: this.available.outputs, audioDefault: this.available.defaultLabel, audioCurrent: this.output?.label,
+      audioStatus: this.screen() === null ? 'no_screen' : !this.output ? 'no_output' : this.failed ? 'failed' : 'ready' };
+  }
+  async refresh() {
+    if (!this.independent) await this.system.refresh();
+    return this.state;
+  }
+  async setVolume(volume: number) {
+    if (!this.independent) return this.system.setVolume(volume);
+    if (Number.isFinite(volume)) this.config.update({ independentVolume: Math.min(1, Math.max(0, volume)), independentMuted: false });
+    this.apply();
+    return this.state;
+  }
+  async setMuted(muted: boolean) {
+    if (!this.independent) return this.system.setMuted(muted);
+    this.config.update({ independentMuted: muted });
+    this.apply();
+    return this.state;
+  }
+  attach(wc: WebContents) {
+    this.views.add(wc);
+    if (this.independent) wc.setAudioMuted(true);
+    wc.once('destroyed', () => this.views.delete(wc));
+    wc.on('did-start-navigation', (_e, url, inplace, main) => {
+      if (!inplace && this.independent && (main || url.startsWith('https://player.twitch.tv/'))) wc.setAudioMuted(true);
+    });
+    wc.on('dom-ready', () => {
+      if (this.independent) this.apply();
+      if (wc === this.main()) void this.discover();
+    });
+    wc.on('did-frame-finish-load', (_e, main, pid, rid) => {
+      if (main || !this.independent) return;
+      const frame = wc.mainFrame.framesInSubtree.find(f => f.processId === pid && f.routingId === rid);
+      if (frame?.url.startsWith('https://player.twitch.tv/')) this.apply();
+    });
+  }
+  discover(): Promise<void> {
+    if (this.refreshing) return this.refreshing;
+    const wc = this.main();
+    if (!wc || wc.isDestroyed() || !wc.getURL()) return Promise.resolve();
+    this.refreshing = (async () => {
+      try {
+        const data = await Promise.race([
+          wc.executeJavaScript('(' + devices.toString() + ')()') as Promise<Devices>,
+          new Promise<null>(resolve => setTimeout(() => resolve(null), 2000)),
+        ]);
+        if (!data || !Array.isArray(data.outputs)) return;
+        const changed = JSON.stringify(this.available) !== JSON.stringify(data);
+        this.available = data;
+        if (this.independent && (changed || this.failed)) this.apply();
+      } catch { /* The window may be navigating. */ }
+    })().finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
+  }
+  apply() {
+    if (!this.independent && !this.managed) return;
+    this.managed = this.independent;
+    const rev = ++this.generation;
+    const output = this.independent ? this.output : null;
+    const route: Route = { independent: this.independent, output, level: this.state.volume,
+      blocked: this.independent && (!output || this.screen() === null || this.state.muted) };
+    this.failed = false;
+    const changing = output?.id !== this.lastOutput;
+    this.lastOutput = output?.id;
+    for (const wc of this.views) {
+      if (wc.isDestroyed()) continue;
+      if (changing || route.blocked || !this.independent) wc.setAudioMuted(true);
+      const frames = wc.mainFrame.framesInSubtree.filter(f => f === wc.mainFrame || f.url.startsWith('https://player.twitch.tv/'));
+      const install = async (frame: WebFrameMain) => {
+        try {
+          return await frame.executeJavaScript('(' + applyMediaRoute.toString() + ')(' + JSON.stringify(route) + ')') === true;
+        } catch { return false; }
+      };
+      void Promise.all(frames.map(install)).then(results => {
+        if (wc.isDestroyed() || rev !== this.generation) return;
+        const ok = results.length > 0 && results.every(Boolean);
+        if (!ok && this.independent) this.failed = true;
+        wc.setAudioMuted(route.blocked || (this.independent && !ok));
+      });
+    }
+  }
+}

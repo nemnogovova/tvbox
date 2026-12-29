@@ -162,6 +162,7 @@ export function TvServerCard() {
   const s = useTvSettingsLoaded();
   const save = useTvSettings((st) => st.save);
   const direct = useStore((st) => st.link === 'direct');
+  const loopback = useStore((st) => st.link === 'loopback');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!s?.server) return null; // TV older than 3.3
@@ -174,11 +175,11 @@ export function TvServerCard() {
   };
   return (
     <Section title="Связь телевизора" icon={local ? <House size={18} /> : <Globe size={18} />}>
-      <p className="text-sm font-semibold">{local ? 'Без интернета — только домашняя сеть' : 'Через интернет-сервер'}</p>
+      <p className="text-sm font-semibold">{local ? 'Без интернета — только домашняя сеть' : loopback ? 'Напрямую на этом компьютере' : direct ? 'Напрямую по Wi-Fi' : 'Через интернет-сервер'}</p>
       <p className="mt-1 text-xs leading-snug text-fg-dim">
         {local
           ? `Пульт открывается с самого телевизора: ${hostOf(s.server.url) || 'адрес в домашней сети'}. Работает, пока телефон в той же Wi-Fi сети.`
-          : 'Пульт работает откуда угодно. Если интернет-сервер недоступен, телевизор может работать без него — только в домашней сети.'}
+          : loopback ? 'Кнопки и тачпад работают локально. Сервер нужен для входа и выбора телевизора.' : 'Пульт работает откуда угодно. Если интернет-сервер недоступен, телевизор может работать без него — только в домашней сети.'}
       </p>
       {!local && s.lanDirect !== undefined && (
         <div className="mt-4 flex items-start gap-3 rounded-2xl bg-ink-800 p-3">
@@ -220,16 +221,25 @@ export function TvServerCard() {
   );
 }
 
+function shortAudioLabel(name: string) {
+  return name.replace(/\s*\((NVIDIA|AMD|Intel[^)]*?) High Definition Audio[^)]*\)$/i, ' · $1')
+    .replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '');
+}
+
 export function TvScreenCard() {
   const s = useTvSettingsLoaded();
   const save = useTvSettings((st) => st.save);
   const saving = useTvSettings((st) => st.saving > 0);
-  if (!s) return <Loading title="Экран телевизора" icon={<MonitorCog size={18} />} />;
+  const load = useTvSettings(st => st.load);
+  useEffect(() => { if (s && !saving) void load(true); }, [s?.displayMode, load]);
+  if (!s) return <Loading title="Экран и звук" icon={<MonitorCog size={18} />} />;
   const scale = s.uiScale ?? 1;
   const mode = s.displayMode ?? 'appliance';
+  const windowsOutput = s.audioDefault?.replace(/^.*? - /, '');
+  const sameOutput = windowsOutput && windowsOutput === (s.audioCurrent || s.audioOutput?.label);
   const others = (s.displays || []).filter((d) => !d.primary);
   return (
-    <Section title="Экран телевизора" icon={<MonitorCog size={18} />} right={saving ? <Spinner size={16} /> : null}>
+    <Section title="Экран и звук" icon={<MonitorCog size={18} />} right={saving ? <Spinner size={16} /> : null}>
       <div className="flex flex-col gap-5">
         <div>
           <div className="flex items-baseline justify-between">
@@ -276,7 +286,7 @@ export function TvScreenCard() {
             />
             <ModeOption
               active={mode === 'screen'}
-              title="Только на телевизоре"
+              title={s.audioOutputs ? 'Второй экран с общим звуком' : 'Только на телевизоре'}
               text={
                 others.length
                   ? 'TVBox открывается на телевизоре, а монитор, мышь и клавиатура остаются для работы.'
@@ -284,7 +294,44 @@ export function TvScreenCard() {
               }
               onClick={() => void save({ displayMode: 'screen' })}
             />
+            {s.audioOutputs && <ModeOption
+              active={mode === 'independent'}
+              title="Независимый телевизор"
+              text="Вы работаете на основном мониторе. TVBox остаётся на втором экране со своей громкостью."
+              onClick={() => !saving && void save({ displayMode: 'independent', displayId: others.find(d => d.id === s.displayId)?.id ?? others[0]?.id })}
+            />}
           </div>
+          {mode === 'independent' && <div className="mt-3 space-y-3 rounded-2xl bg-ink-800 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-bold">Устройства TVBox</span>
+              <button className="flex items-center gap-1 py-1 text-xs font-semibold text-ember" disabled={saving} onClick={() => void load(true)}>
+                <RefreshCw size={13} /> Обновить
+              </button>
+            </div>
+            <label className="block text-xs font-semibold text-fg-muted">
+              Экран
+              <select className="field mt-1.5 w-full text-sm" disabled={saving || !others.length} value={s.displayId ?? ''} onChange={e => void save({ displayId: Number(e.target.value) })}>
+                {s.displayId == null && <option value="" disabled>{others.length ? 'Автоматически' : 'Подключите второй экран'}</option>}
+                {s.displayId != null && !others.some(d => d.id === s.displayId) && <option value={s.displayId} disabled>Экран отключён</option>}
+                {others.map(d => <option key={d.id} value={d.id}>{d.label} · {d.width}×{d.height}</option>)}
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-fg-muted">
+              Вывод звука
+              <select className="field mt-1.5 w-full text-sm" value={s.audioOutput?.id ?? ''} disabled={saving}
+                onChange={e => void save({ audioOutput: s.audioOutputs?.find(d => d.id === e.target.value) ?? null })}>
+                <option value="">{!s.audioOutput && s.audioCurrent ? 'Авто · ' + shortAudioLabel(s.audioCurrent) : 'По названию экрана'}</option>
+                {s.audioOutput && !s.audioOutputs?.some(d => d.id === s.audioOutput?.id) && <option value={s.audioOutput.id} disabled>{s.audioOutput.label} · сохранён</option>}
+                {s.audioOutputs?.map(d => <option key={d.id} value={d.id} title={d.label}>{shortAudioLabel(d.label)}</option>)}
+              </select>
+            </label>
+            {s.audioStatus === 'no_screen' ? <p className="text-xs text-warn">Ждём второй экран. Окно скрыто, звук отключён. В Windows выберите Win + P → «Расширить».</p>
+              : s.audioStatus === 'no_output' ? <p className="text-xs text-warn">Нет подходящего выхода. Выберите устройство выше. Пока звук выключен.</p>
+              : s.audioStatus === 'failed' ? <p className="text-xs text-warn">Плеер не смог выбрать выход. Обновите список и выберите устройство.</p>
+              : <p className="text-xs leading-relaxed text-fg-muted">Если ТВ отключится, окно скроется и звук не перейдёт на компьютер. Громкость пульта меняет только TVBox.</p>}
+            {sameOutput ? <p className="text-xs leading-relaxed text-warn">Windows тоже использует этот выход. Для звука компьютера выберите колонки или наушники в Windows → Система → Звук.</p>
+              : windowsOutput && <p className="break-words text-xs text-fg-muted">Звук Windows · {shortAudioLabel(windowsOutput)}</p>}
+          </div>}
           {mode === 'screen' && others.length > 1 && (
             <select className="field mt-2" value={s.displayId ?? ''} onChange={(e) => void save({ displayId: Number(e.target.value) })}>
               <option value="" disabled>
@@ -299,7 +346,7 @@ export function TvScreenCard() {
           )}
         </div>
 
-        <SettingRow title="Запуск вместе с Windows" text="Включили компьютер — сразу TVBox, без рабочего стола">
+        <SettingRow title="Запуск вместе с Windows" text={mode === 'independent' ? 'TVBox дождётся подключения телевизора' : 'Открывать TVBox при входе в Windows'}>
           <Toggle checked={s.autostart} onChange={(v) => void save({ autostart: v })} />
         </SettingRow>
       </div>

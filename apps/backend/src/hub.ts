@@ -85,7 +85,7 @@ interface HomeRuntime {
   /** The TV has a music server: party guests can search it */
   music: boolean;
   /** Local-first: where the TV listens on its Wi-Fi and the key it checks tickets with */
-  direct: { urls: string[]; key: string } | null;
+  direct: { urls: string[]; key: string; loopback?: DirectInfo['loopback'] } | null;
 }
 
 /** A home with the guest jukebox on, found by the code from the QR. */
@@ -545,12 +545,16 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
     });
 
     // ------------------------------------------------------------- local-first: phone ↔ TV over the Wi-Fi
-    socket.on(Events.DIRECT_OFFER, (p: { urls?: unknown; key?: unknown } | null) => {
+    socket.on(Events.DIRECT_OFFER, (p: { urls?: unknown; key?: unknown; loopback?: DirectInfo['loopback'] } | null) => {
       const homeId = socket.data.route;
       if (!socket.data.isTv || !homeId || tvOf(homeId) !== socket) return;
       const urls = (Array.isArray(p?.urls) ? p.urls : []).map(String).filter((u) => /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[\d.]+:\d{2,5}$/.test(u)).slice(0, 4);
       const key = typeof p?.key === 'string' && /^[0-9a-f]{32,128}$/.test(p.key) ? p.key : '';
-      runtime(homeId).direct = urls.length && key ? { urls, key } : null;
+      const local = p?.loopback;
+      const loopback = local && Number.isInteger(local.port) && local.port >= 1024 && local.port <= 65535 &&
+        typeof local.instance === 'string' && /^[a-f0-9]{48}$/.test(local.instance) ? local : undefined;
+      runtime(homeId).direct = (urls.length || loopback) && key ? { urls, key, loopback } : null;
+      io.to(roomOf(homeId)).emit(Events.DIRECT_OFFER, {});
     });
     socket.on(Events.DIRECT_TICKET, (_d: unknown, ack?: AckFn) => {
       const user = freshUser();
@@ -560,7 +564,7 @@ export function createHub(httpServer: HttpServer, deps: HubDeps): Hub {
       if (!d) return reply(ack, { ok: false, error: 'no_direct' });
       const exp = Date.now() + 2 * 3600_000;
       const ticket = signDirectTicket(d.key, { u: user.id, n: user.name, r: user.role, h: socket.data.homeId!, d: !!store.getHome(socket.data.homeId)?.dictatorMode, x: exp });
-      reply(ack, { ok: true, data: { urls: d.urls, ticket, exp } satisfies DirectInfo });
+      reply(ack, { ok: true, data: { urls: d.urls, loopback: d.loopback, ticket, exp } satisfies DirectInfo });
     });
 
     // ------------------------------------------------------------- remote -> TV requests

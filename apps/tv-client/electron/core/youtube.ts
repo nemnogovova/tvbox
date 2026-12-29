@@ -184,6 +184,7 @@ export class YouTubeController extends EventEmitter {
   constructor(
     private readonly getWindow: () => BrowserWindow | null,
     private readonly db: TvDatabase,
+    private readonly independent = () => false,
   ) {
     super();
     this.st.signedIn = !!db.getJson<boolean>('youtube:signedIn');
@@ -195,7 +196,7 @@ export class YouTubeController extends EventEmitter {
     if (!(ses as Session & { __tvbox?: boolean }).__tvbox) {
       (ses as Session & { __tvbox?: boolean }).__tvbox = true;
       ses.setUserAgent(TV_UA, 'ru-RU,ru;q=0.9,en;q=0.7');
-      ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'media'));
+      ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'media' || perm === 'speaker-selection'));
       ses.webRequest.onBeforeRequest({ urls: AD_HOSTS }, (_d, cb) => cb({ cancel: true }));
     }
     return ses;
@@ -218,6 +219,7 @@ export class YouTubeController extends EventEmitter {
         autoplayPolicy: 'no-user-gesture-required',
       },
     });
+    this.emit('view', view.webContents);
     view.setBackgroundColor('#000000');
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     view.webContents.on('did-start-loading', () => {
@@ -306,8 +308,10 @@ export class YouTubeController extends EventEmitter {
         .then(show);
     win.off('resize', this.layout);
     win.on('resize', this.layout);
-    if (!win.isFocused()) win.focus();
-    this.view.webContents.focus();
+    if (!this.independent()) {
+      if (!win.isFocused()) win.focus();
+      this.view.webContents.focus();
+    }
     this.emit('attached');
   }
 
@@ -316,7 +320,7 @@ export class YouTubeController extends EventEmitter {
     if (win && this.view && win.contentView.children.includes(this.view)) win.contentView.removeChildView(this.view);
     win?.off('resize', this.layout);
     this.attached = false;
-    win?.webContents.focus();
+    if (!this.independent()) win?.webContents.focus();
   }
 
   get webContents(): Electron.WebContents | null {

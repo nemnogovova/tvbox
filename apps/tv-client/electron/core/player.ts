@@ -35,7 +35,7 @@ export interface PlayerDeps {
   library: Library;
   torrents: TorrentEngine;
   server: MediaServer;
-  volume: SystemVolume;
+  volume: Pick<SystemVolume, 'state' | 'setVolume' | 'setMuted'>;
   youtube: YouTubeController;
   music: MusicService;
   send: (channel: 'player:load' | 'player:cmd' | 'cast:stop', payload?: unknown) => void;

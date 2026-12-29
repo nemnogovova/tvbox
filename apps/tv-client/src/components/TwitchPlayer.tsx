@@ -4,7 +4,7 @@ import type { PlayerCommand, PlayTarget, RendererStatus } from '../bridge';
 /**
  * Twitch through its official embedded player (player.twitch.tv): live channels and past
  * broadcasts. TVBox drives it through the embed's JS API — play / pause / seek from the remote,
- * the volume stays the system one like for everything else.
+ * the TV audio router applies the selected output to the embedded player's media.
  */
 interface TwitchEmbed {
   play(): void;
@@ -84,6 +84,8 @@ export function TwitchPlayer({ target }: { target: PlayTarget }) {
           autoplay: true,
           muted: false,
         });
+        const frame = host.current.querySelector('iframe');
+        if (frame && !frame.allow.includes('speaker-selection')) frame.allow += '; speaker-selection https://player.twitch.tv';
         player.current = p;
         const on = (e: string, cb: () => void) => p.addEventListener(T.Player[e] ?? e, cb);
         on('READY', () => {
