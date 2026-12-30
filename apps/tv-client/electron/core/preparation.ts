@@ -5,6 +5,7 @@ import { mediaKindOfFile, type TorrentFileInfo } from '@tvbox/shared';
 import type { TorrentEngine } from './torrents';
 import type { TvDatabase } from './db';
 import { ffmpegPath, probe } from './ffmpeg';
+import { pictureComplete } from './mp4-tracks';
 
 interface Job {
   id: string;
@@ -27,9 +28,13 @@ export class PreparationQueue {
     return path.join(this.dir, j.id + '-' + j.index + '.mp4');
   }
 
-  private valid(j: Job) {
+  private sameSource(j: Job) {
     const stat = fs.statSync(j.source, { throwIfNoEntry: false });
-    return stat && stat.size === j.length && stat.mtimeMs === j.stamp && fs.existsSync(this.output(j));
+    return !!stat && stat.size === j.length && stat.mtimeMs === j.stamp;
+  }
+
+  private valid(j: Job) {
+    return this.sameSource(j) && fs.existsSync(this.output(j));
   }
 
   lookup(source: string) {
@@ -52,7 +57,11 @@ export class PreparationQueue {
     for (const j of this.db.getJson<Job[]>('video-preparation') || []) {
       if (!this.engine.has(j.id) || !/^[a-f0-9]{40}$/i.test(j.id)) continue;
       if (j.state === 'encoding' || j.state === 'queued') j.state = 'waiting';
-      if (j.state === 'ready' && !this.valid(j)) j.state = 'failed';
+      if (j.state === 'ready') {
+        if (!this.sameSource(j)) j.state = 'failed';
+        // copies made before 3.4.4 could lose the picture halfway: make them again
+        else if (!pictureComplete(this.output(j))) j.state = 'waiting';
+      }
       this.jobs.set(j.id + ':' + j.index, j);
     }
     this.timer = setInterval(() => this.tick(), 2000);
@@ -129,7 +138,8 @@ export class PreparationQueue {
       if (this.active !== j) return;
       await new Promise<void>((resolve, reject) => {
         const child = this.child = spawn(bin, [
-          '-nostdin', '-y', '-xerror', '-threads', '2', '-i', j.source,
+          // no -xerror: one damaged frame would end the picture there while the sound goes on to the end
+          '-nostdin', '-y', '-threads', '2', '-i', j.source,
           '-map', '0:V:0', '-map', '0:a?', '-vf',
           'scale=w=min(1920\\,iw):h=min(1080\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2',
           '-c:v', 'libx264', '-threads:v', '3', '-preset', 'veryfast', '-crf', '21',
@@ -157,6 +167,7 @@ export class PreparationQueue {
       });
       if (this.active !== j) return;
       if (fs.statSync(j.source).mtimeMs !== j.stamp) throw Error('Source changed');
+      if (!pictureComplete(tmp)) throw Error('The picture is shorter than the sound');
       fs.renameSync(tmp, dest);
       j.state = 'ready';
     } catch (error) {
