@@ -45,6 +45,24 @@ describe('parseRelease', () => {
     expect(parseRelease('Синтел (2010) BDRemux | 4К | SDR').quality).toBe('2160p');
   });
 
+  it('tells the season from the episode numbers next to it', () => {
+    const s = (t: string) => {
+      const r = parseRelease(t);
+      return [r.season, r.seasonTo ?? null, r.pack];
+    };
+    expect(s('Извне (3 сезон: 1-10 серии из 10) / From / 2024 / ПМ (LostFilm) / WEB-DL (1080p)')).toEqual([3, null, true]);
+    expect(s('Извне (1-4 сезоны: 1-40 серии из 40) / From / 2022-2026 / ПМ')).toEqual([1, 4, true]);
+    expect(s('Шерлок (2 сезон: 3 серия из 3) / Sherlock')).toEqual([2, null, true]);
+    expect(s('Друзья 5 сезон (1-24 из 24) / Friends')).toEqual([5, null, true]);
+    expect(s('Пацаны / The Boys (2019) WEB-DLRip (сезон 4, серии 1-8 из 8) LostFilm')).toEqual([4, null, true]);
+    expect(s('Пацаны / The Boys / Сезон: 1-3 из 5 / Серии: 1-24 из 24 [2019]')).toEqual([1, 3, true]);
+    expect(s('Пацаны / The Boys / Сезон 2 / Серии 1-8 из 8')).toEqual([2, null, true]);
+    expect(s('Извне / From [2 сезон] (2023) WEB-DL')).toEqual([2, null, true]);
+    expect(s('Извне / 2 сезон 5 серия [2023, 1080p]')).toEqual([2, null, true]);
+    expect(s('Извне / From [S02-03] (2023-2024) WEB-DL')).toEqual([2, 3, true]);
+    expect(s('24 часа / 24 / Сезон: 7 / Серии: 1-24 из 24')).toEqual([7, null, true]);
+  });
+
   it('flags camrips', () => {
     expect(parseRelease('Movie 2026 CAMRip').cam).toBe(true);
     expect(parseRelease('Movie 2026 HDTS 1080p').cam).toBe(true);
@@ -87,5 +105,10 @@ describe('rankRelease', () => {
     expect(rankRelease({ title: 'Извне / From / Сезон: 2 [2023, WEB-DL 1080p]', size: 20e9, seeders: 50, wanted: w }).matched).toBe(true);
     expect(rankRelease({ title: 'Извне / From / Сезон: 1 [2022, WEB-DL 1080p]', size: 20e9, seeders: 50, wanted: w }).matched).toBe(false);
     expect(rankRelease({ title: 'Извне / From / Сезоны: 1-3 [2022-2024]', size: 60e9, seeders: 50, wanted: w }).matched).toBe(true);
+    // Kinozal: the episode range is not a season range
+    expect(rankRelease({ title: 'Извне (1 сезон: 1-10 серии из 10) / From / 2022 / ПМ / WEB-DL (1080p)', size: 27e9, seeders: 141, wanted: w }).matched).toBe(false);
+    const one = rankRelease({ title: 'Извне (2 сезон: 1-10 серии из 10) / From / 2023 / ПМ / WEB-DL (1080p)', size: 30e9, seeders: 40, wanted: w });
+    expect(one.matched).toBe(true);
+    expect(one.score).toBeGreaterThan(rankRelease({ title: 'Извне (1-3 сезоны: 1-30 серии из 30) / From / 2022-2024 / ПМ / WEB-DL (1080p)', size: 90e9, seeders: 100, wanted: w }).score);
   });
 });

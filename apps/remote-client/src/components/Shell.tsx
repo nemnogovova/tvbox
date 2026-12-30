@@ -95,7 +95,7 @@ export function Shell({
     el.scrollTop = scrolls.current.get(pageKey) ?? 0;
   }, [pageKey]);
   const onScroll = () => mainRef.current && scrolls.current.set(lastKey.current, mainRef.current.scrollTop);
-  const activeDownloads = useStore((s) => s.torrents.filter((t) => t.status === 'downloading' || t.status === 'metadata').length);
+  const activeDownloads = useStore((s) => s.torrents.filter((t) => t.status !== 'done' && t.status !== 'error').length);
   const casting = useCast((s) => !!s.session);
   const party = useStore((s) => !!s.party);
   const user = useStore((s) => s.user);

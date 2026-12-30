@@ -22,6 +22,15 @@ const has = (re: RegExp, s: string) => re.test(s);
 /** Kinozal marks the audio with two capital letters: "/ 2009 / ДБ, ПМ, АП (Гаврилов), СТ /" */
 const mark = (codes: string, s: string) => new RegExp(`[\\s/,|](?:${codes})(?=[\\s/,|(])`).test(s);
 
+// Seasons are written both ways, often next to the episode numbers:
+//   "Сезон: 2 / Серии: 1-10 из 10", "(сезон 2, серии 1-10 из 10)"  the number follows the word
+//   "(2 сезон: 1-10 серии из 10)", "2 сезон 5 серия", "[2 сезон]"  the number precedes it, episodes follow
+const NUM = '(\\d{1,2})(?!\\d)(?:\\s*[-–]\\s*(\\d{1,2})(?!\\d))?';
+const WORD = '(?:сезон[а-яёі]*|seasons?)';
+const SEASON_COLON = new RegExp(`\\b${NUM}\\s*${WORD}\\s*:`, 'i');
+const SEASON_AFTER = new RegExp(`${WORD}[:\\s]*${NUM}(?!\\s*(?:[-–]\\s*\\d+\\s*)?(?:сер[иі]|эпизод|episode))`, 'i');
+const SEASON_BEFORE = new RegExp(`\\b${NUM}\\s*${WORD}`, 'i');
+
 export function parseRelease(raw: string): ParsedRelease {
   const s = ` ${raw.replace(/[._]+/g, ' ')} `;
   const tags: string[] = [];
@@ -68,11 +77,7 @@ export function parseRelease(raw: string): ParsedRelease {
   } else if ((m = /\bs(\d{1,2}) ?e\d{1,3} ?- ?e?\d{1,3}/i.exec(s))) {
     season = +m[1];
     pack = true;
-  } else if ((m = /(?:сезон[ыа]?|seasons?)[:\s]*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?/i.exec(s))) {
-    season = +m[1];
-    if (m[2]) seasonTo = +m[2];
-    pack = true;
-  } else if ((m = /\b(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:сезон|season)/i.exec(s))) {
+  } else if ((m = SEASON_COLON.exec(s) || SEASON_AFTER.exec(s) || SEASON_BEFORE.exec(s))) {
     season = +m[1];
     if (m[2]) seasonTo = +m[2];
     pack = true;
@@ -147,5 +152,7 @@ export function rankRelease(r: RankInput, info = parseRelease(r.title)): { score
   if (gb > big) score -= Math.min(150, (gb - big) * 4);
   if (gb > 0 && gb < (wanted.type === 'movie' ? 0.4 : 0.15)) score -= 200;
   if (wanted.type === 'tv' && info.pack) score += 40;
+  // one season was asked for: a set of several is a much bigger download
+  if (wanted.season !== undefined && info.seasonTo !== undefined && info.seasonTo !== info.season) score -= 120;
   return { score: Math.round(score), matched };
 }

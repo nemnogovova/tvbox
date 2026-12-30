@@ -792,7 +792,7 @@ function ReleasesPanel({
 
   const start = async (r: TorrentResult, play: boolean) => {
     setBusy(`${r.id}:${play}`);
-    const ack = await act(Events.TORRENT_ADD, {
+    const ack = await act<{ existing?: 'done' | 'active' }>(Events.TORRENT_ADD, {
       magnet: r.magnet,
       link: r.magnet ? undefined : r.link,
       name: r.title,
@@ -801,7 +801,18 @@ function ReleasesPanel({
     });
     setBusy(null);
     if (!ack.ok) return;
-    toast(play ? `«${details.title}» скоро начнётся на ТВ` : `«${details.title}» скачивается — появится в медиатеке`, 'success', 4500);
+    const existing = ack.data?.existing;
+    toast(
+      play
+        ? `«${details.title}» скоро начнётся на ТВ`
+        : existing === 'done'
+          ? 'Эта раздача уже скачана, она в медиатеке'
+          : existing
+            ? 'Эта раздача уже скачивается'
+            : `«${details.title}» скачивается, появится в медиатеке`,
+      'success',
+      4500,
+    );
     if (play) onStarted();
     else onClose();
   };

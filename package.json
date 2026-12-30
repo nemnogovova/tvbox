@@ -1,6 +1,6 @@
 {
   "name": "tvbox",
-  "version": "3.4.0",
+  "version": "3.4.1",
   "private": true,
   "description": "Smart TV client + remote control + signaling server (monorepo)",
   "workspaces": [

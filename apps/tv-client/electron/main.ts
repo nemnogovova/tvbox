@@ -623,7 +623,7 @@ async function main(): Promise<void> {
       }
     }
     if (!buffer && !(magnet && /^magnet:\?/i.test(magnet))) return { ok: false, error: 'bad_torrent' };
-    const id = await torrents.add({ magnet, buffer }, { autoplay: !!play });
+    const { id, existing } = await torrents.add({ magnet, buffer }, { autoplay: !!play });
     if (meta && typeof meta === 'object' && Number(meta.tmdbId)) {
       torrentMeta.set(id.toLowerCase(), {
         tmdbId: Number(meta.tmdbId),
@@ -635,8 +635,13 @@ async function main(): Promise<void> {
       });
       saveTorrentMeta();
     }
-    toast(play ? 'Торрент запущен — начнём показ, когда загрузится начало' : 'Торрент добавлен в загрузки', 'info');
-    return ok({ id });
+    toast(
+      existing === 'done'
+        ? play ? 'Уже скачано, включаем' : 'Эта раздача уже скачана'
+        : play ? 'Торрент запущен — начнём показ, когда загрузится начало' : existing ? 'Эта раздача уже скачивается' : 'Торрент добавлен в загрузки',
+      'info',
+    );
+    return ok({ id, existing });
   });
   conn.handle(Events.TORRENT_PREPARE, (p) => {
     const id = String(p.torrentId || '');

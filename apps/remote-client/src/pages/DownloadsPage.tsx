@@ -118,6 +118,7 @@ function TorrentCard({ t }: { t: TorrentInfo }) {
           <p className="line-clamp-2 break-all text-sm font-bold leading-snug">{t.name || 'Получаем метаданные…'}</p>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-dim">
             {t.status === 'metadata' && <span>Ищем пиров…</span>}
+            {t.status === 'checking' && <span>Проверяем, что уже скачано…</span>}
             {t.status === 'error' && <span className="text-bad">{t.error || 'Ошибка'}</span>}
             {t.status === 'downloading' && (
               <>
@@ -177,7 +178,7 @@ function TorrentCard({ t }: { t: TorrentInfo }) {
           <p className="font-semibold">
             {!requested ? 'Видео тормозит при просмотре?' :
               ready === videos.length ? 'Готово к быстрому просмотру' :
-              active ? 'Подготовка · ' + (active.preparedPercent ?? 0) + '% · ' + active.name :
+              active ? 'Готовим для плавного просмотра · ' + (active.preparedPercent ?? 0) + '% · ' + active.name :
               failed ? 'Не удалось подготовить видео. Проверьте место на диске.' :
               videos.some(f => f.preparation === 'queued') ? 'В очереди на подготовку' : 'Ждём загрузки видео'}
           </p>

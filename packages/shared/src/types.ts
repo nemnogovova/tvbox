@@ -199,7 +199,7 @@ export interface TmdbResult {
 // Torrents
 // ---------------------------------------------------------------------------
 
-export type TorrentStatus = 'metadata' | 'downloading' | 'done' | 'error';
+export type TorrentStatus = 'metadata' | 'checking' | 'downloading' | 'done' | 'error';
 
 export interface TorrentFileInfo {
   index: number;

@@ -95,7 +95,7 @@ export function WatchPage({ onWatch }: { onWatch: () => void }) {
   const view = useNav((s) => s.watch);
   const setView = useNav((s) => s.setWatch);
   const go = useNav((s) => s.go);
-  const downloads = useStore((s) => s.torrents.filter((t) => t.status === 'downloading' || t.status === 'metadata').length);
+  const downloads = useStore((s) => s.torrents.filter((t) => t.status !== 'done' && t.status !== 'error').length);
   const [query, setQuery] = useState('');
   const searching = query.trim().length >= 2;
   useBack(!!query, () => setQuery(''));

@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { TorrentEngine } from './torrents';
+import dgram from 'node:dgram';
+import net from 'node:net';
+import { TorrentEngine, listenWithoutUtp } from './torrents';
 import type { TvDatabase } from './db';
 
 const collect = (s: Readable) =>
@@ -50,6 +52,105 @@ function engineWith(have: number, done = false) {
   });
   return { engine, data, swarmFrom };
 }
+
+describe('adding a release that is already here', () => {
+  const HASH = '07a3eb2cc52d84d4807f6056b26a917f07280609';
+  const setup = (live: boolean, done: boolean) => {
+    const { engine } = engineWith(10, done);
+    const entries = (engine as unknown as { entries: Map<string, Record<string, unknown>> }).entries;
+    const e = entries.get('t')!;
+    entries.clear();
+    entries.set(HASH, Object.assign(e, { id: HASH, torrent: live ? e.torrent : null, row: { done, savePath: (e.torrent as { path: string }).path } }));
+    (engine as unknown as { ensureClient: () => never }).ensureClient = () => {
+      throw new Error('started over');
+    };
+    const played: unknown[] = [];
+    engine.on('autoplay', (...a: unknown[]) => played.push(a));
+    return { engine, entry: e, played };
+  };
+  const magnet = `magnet:?xt=urn:btih:${HASH.toUpperCase()}&dn=x`;
+
+  it('finished: stays finished, plays at once', async () => {
+    const { engine, entry, played } = setup(false, true);
+    expect(await engine.add({ magnet })).toEqual({ id: HASH, existing: 'done' });
+    expect((entry.row as { done: boolean }).done).toBe(true);
+    expect(played).toEqual([]);
+    await engine.add({ magnet }, { autoplay: true });
+    expect(played).toEqual([[HASH, 0]]);
+  });
+
+  it('still downloading: no duplicate error', async () => {
+    const { engine } = setup(true, false);
+    expect(await engine.add({ magnet })).toEqual({ id: HASH, existing: 'active' });
+  });
+
+  it('finished but its files were deleted: downloads again', async () => {
+    const { engine, entry } = setup(false, true);
+    fs.rmSync(path.join((entry.row as { savePath: string }).savePath, 'ep.mkv'));
+    await expect(engine.add({ magnet })).rejects.toThrow('started over');
+  });
+});
+
+describe('download folder changed after a torrent was added', () => {
+  const again = async (keepFile: boolean) => {
+    const HASH = '07a3eb2cc52d84d4807f6056b26a917f07280609';
+    const { engine } = engineWith(10, true);
+    const x = engine as unknown as { entries: Map<string, Record<string, unknown>>; getDownloadDir: () => string; ensureClient: () => unknown; db: unknown; attach: () => void };
+    const e = x.entries.get('t')!;
+    const old = (e.torrent as { path: string }).path;
+    x.entries.clear();
+    const row = { id: HASH, done: false, savePath: old };
+    x.entries.set(HASH, Object.assign(e, { id: HASH, torrent: null, row }));
+    if (!keepFile) fs.rmSync(path.join(old, 'ep.mkv'));
+    x.getDownloadDir = () => 'D:/new';
+    x.db = { upsertTorrent: () => undefined };
+    x.attach = () => undefined;
+    let used = '';
+    x.ensureClient = () => ({
+      add: (_s: unknown, o: { path: string }) => {
+        used = o.path;
+        return { infoHash: HASH, on: () => undefined, removeListener: () => undefined, once: (ev: string, cb: () => void) => void (ev === 'infoHash' && queueMicrotask(cb)) };
+      },
+    });
+    await engine.add({ magnet: `magnet:?xt=urn:btih:${HASH}` });
+    return { used, saved: row.savePath, old };
+  };
+
+  it('continues where the files are', async () => {
+    const r = await again(true);
+    expect(r.used).toBe(r.old);
+    expect(r.saved).toBe(r.old);
+  });
+
+  it('uses the new folder when the old files are gone', async () => {
+    const r = await again(false);
+    expect(r.used).toBe('D:/new');
+    expect(r.saved).toBe('D:/new');
+  });
+});
+
+describe('torrent port', () => {
+  it('starts when another program holds the UDP port', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const WebTorrent = require('webtorrent');
+    // free for TCP, taken for UDP (or closed by Windows, which reserves whole ranges: the same failure)
+    const tcp = net.createServer();
+    const port = await new Promise<number>((r) => tcp.listen(0, () => r((tcp.address() as net.AddressInfo).port)));
+    await new Promise((r) => tcp.close(r));
+    const udp = dgram.createSocket('udp4');
+    await new Promise<void>((r) => udp.once('error', () => r()).bind(port, '0.0.0.0', () => r()));
+    const client = new WebTorrent({ torrentPort: port, dht: false, lsd: false, tracker: false });
+    let error: unknown;
+    client.on('error', (e: unknown) => (error = e));
+    listenWithoutUtp(client);
+    const until = Date.now() + 10000;
+    while (!client.listening && !client.destroyed && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    const { listening, utp } = client;
+    if (!client.destroyed) await new Promise((r) => client.destroy(r));
+    udp.close();
+    expect({ listening, utp, error }).toEqual({ listening: true, utp: false, error: undefined });
+  }, 30000);
+});
 
 describe('reading torrent files', () => {
   it('reads the downloaded part from disk and only the rest from the swarm', async () => {

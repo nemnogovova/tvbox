@@ -41,6 +41,8 @@ interface WtTorrent extends EventEmitter {
   ready: boolean;
   done: boolean;
   destroyed: boolean;
+  /** set as soon as the file list is known; until `ready` the files on disk are being verified */
+  metadata?: unknown;
   destroy: (opts?: { destroyStore?: boolean }, cb?: (err?: Error) => void) => void;
 }
 
@@ -86,6 +88,30 @@ const isPlayable = (name: string) => mediaKindOfFile(name) !== null;
  *  - leech-only: once a torrent is complete (and nobody is streaming it) it is destroyed,
  *    so the client stops seeding and frees the uplink; files stay on disk.
  */
+/**
+ * WebTorrent takes a random TCP port and then the same UDP port. When that UDP port is taken or
+ * reserved by Windows (Hyper-V closes whole ranges), it only switches uTP off and never reports that it listens: every torrent then waits forever.
+ */
+export function listenWithoutUtp(client: unknown): void {
+  const c = client as { utp?: boolean; listening?: boolean; destroyed?: boolean; _onListening?: () => void; _connPool?: { _onUTPError?: () => void } };
+  if (!c._connPool || !c._onListening) return;
+  c._connPool._onUTPError = () => {
+    c.utp = false;
+    if (!c.listening && !c.destroyed) c._onListening?.();
+  };
+}
+
+/** Hash of a magnet link / .torrent, known before WebTorrent sees it. */
+function infoHashOf(source: string | Buffer): string | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const parse = require('parse-torrent') as (s: string | Buffer) => { infoHash?: string };
+    return parse(source).infoHash?.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
 export class TorrentEngine extends EventEmitter {
   private client: WtClient | null = null;
   private entries = new Map<string, Entry>();
@@ -168,6 +194,7 @@ export class TorrentEngine extends EventEmitter {
       const WebTorrent = require('webtorrent') as new (opts: Record<string, unknown>) => WtClient;
       this.client = new WebTorrent({ maxConns: 80, dht: true, lsd: true, webSeeds: true });
       this.client.on('error', (err: Error) => console.error('[torrents] client error', err.message));
+      listenWithoutUtp(this.client);
     }
     return this.client;
   }
@@ -187,15 +214,29 @@ export class TorrentEngine extends EventEmitter {
     this.scheduleUpdate();
   }
 
-  add(input: { magnet?: string; buffer?: Buffer }, opts: { autoplay?: boolean } = {}): Promise<string> {
+  /** `existing`: the same release is already here — it goes on downloading or is complete, nothing starts over. */
+  add(input: { magnet?: string; buffer?: Buffer }, opts: { autoplay?: boolean } = {}): Promise<{ id: string; existing?: 'done' | 'active' }> {
     const source = input.buffer ?? input.magnet;
     if (!source) return Promise.reject(new Error('no_input'));
+    const known = this.entries.get(infoHashOf(source) || '');
+    if (known?.torrent && !known.torrent.destroyed && !known.error) {
+      if (opts.autoplay) this.playExisting(known);
+      return Promise.resolve({ id: known.id, existing: known.row.done ? 'done' : 'active' });
+    }
+    if (known?.row.done && this.allOnDisk(known)) {
+      if (opts.autoplay) this.playExisting(known);
+      return Promise.resolve({ id: known.id, existing: 'done' });
+    }
     return new Promise((resolve, reject) => {
       const client = this.ensureClient();
+      // The download folder may have been changed since: what is already on disk stays where it is
+      // (3.4.0 started the whole season over in the new folder).
+      const dir = known?.row.savePath && this.anyOnDisk(known) ? known.row.savePath : this.getDownloadDir();
       let settled = false;
       let torrent: WtTorrent;
       try {
-        torrent = client.add(source, { path: this.getDownloadDir() });
+        // known before: its stored .torrent lets the files on disk be checked at once, without waiting for peers
+        torrent = client.add(known?.row.torrentB64 ? Buffer.from(known.row.torrentB64, 'base64') : source, { path: dir });
       } catch (e) {
         reject(e);
         return;
@@ -217,7 +258,7 @@ export class TorrentEngine extends EventEmitter {
           // duplicate: WebTorrent destroys the new instance itself
           existing.autoplay = existing.autoplay || !!opts.autoplay;
           existing.autoplayFired = false;
-          resolve(id);
+          resolve({ id, existing: 'active' });
           return;
         }
         const row: TorrentRow = existing?.row ?? {
@@ -227,9 +268,10 @@ export class TorrentEngine extends EventEmitter {
           torrentB64: input.buffer ? input.buffer.toString('base64') : null,
           addedAt: Date.now(),
           done: false,
-          savePath: this.getDownloadDir(),
+          savePath: dir,
         };
         row.done = false;
+        row.savePath = dir;
         this.db.upsertTorrent(row);
         const entry: Entry = existing ?? { id, row, torrent: null, files: [], autoplay: false, autoplayFired: false, streams: 0, pendingDestroy: false };
         entry.autoplay = !!opts.autoplay;
@@ -237,9 +279,28 @@ export class TorrentEngine extends EventEmitter {
         entry.error = undefined;
         this.entries.set(id, entry);
         this.attach(entry, torrent);
-        resolve(id);
+        resolve({ id });
       });
     });
+  }
+
+  private allOnDisk(e: Entry): boolean {
+    const dir = e.row.savePath || this.getDownloadDir();
+    return e.files.length > 0 && e.files.every((f) => fs.statSync(path.join(dir, f.path), { throwIfNoEntry: false })?.size === f.length);
+  }
+
+  private anyOnDisk(e: Entry): boolean {
+    const dir = e.row.savePath || this.getDownloadDir();
+    return e.files.some((f) => fs.existsSync(path.join(dir, f.path)));
+  }
+
+  private playExisting(e: Entry): void {
+    e.autoplay = true;
+    e.autoplayFired = false;
+    if (!e.row.done) return this.checkAutoplay(e);
+    const idx = this.mainFileIndex(e.id);
+    e.autoplayFired = true;
+    if (idx !== undefined) this.emit('autoplay', e.id, idx);
   }
 
   private start(entry: Entry, input: string | Buffer): void {
@@ -507,7 +568,7 @@ export class TorrentEngine extends EventEmitter {
       peers: live ? t!.numPeers : 0,
       size,
       downloaded: done ? size : live ? t!.downloaded : 0,
-      status: e.error ? 'error' : done ? 'done' : live && t!.ready ? 'downloading' : 'metadata',
+      status: e.error ? 'error' : done ? 'done' : live && t!.ready ? 'downloading' : live && t!.metadata ? 'checking' : 'metadata',
       error: e.error,
       files,
       addedAt: e.row.addedAt,
