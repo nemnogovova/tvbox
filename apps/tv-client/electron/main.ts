@@ -1,4 +1,4 @@
-import { showIndependent } from './core/independent-window';
+import { keepAboveTaskbar, showIndependent } from './core/independent-window';
 import { app, Menu, Tray, nativeImage, BrowserWindow, clipboard, ipcMain, net, powerSaveBlocker, screen, session, type WebContents } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1218,6 +1218,7 @@ async function main(): Promise<void> {
     clearTimeout(displayTimer);
     displayTimer = setTimeout(() => { placeWindow(); void volume.discover(); }, 750);
   };
+  keepAboveTaskbar(() => win, () => independent() && !waiting());
   screen.on('display-added', displaysChanged);
   screen.on('display-removed', displaysChanged);
   screen.on('display-metrics-changed', displaysChanged);

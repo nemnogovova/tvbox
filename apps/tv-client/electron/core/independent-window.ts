@@ -15,3 +15,14 @@ export function showIndependent(win: BrowserWindow, target: Rectangle) {
   win.setAlwaysOnTop(true, 'screen-saver');
   win.showInactive();
 }
+
+/**
+ * The taskbar is "always on top" too, and Windows lifts it over TVBox again whenever the desktop on
+ * the other screen is used. moveTop() neither moves the window nor takes the focus.
+ */
+export function keepAboveTaskbar(win: () => BrowserWindow | null, active: () => boolean, every = 1000): NodeJS.Timeout {
+  return setInterval(() => {
+    const w = win();
+    if (w && !w.isDestroyed() && active() && w.isVisible() && !w.isMinimized() && w.isAlwaysOnTop()) w.moveTop();
+  }, every);
+}
