@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isMediaFrame, selectOutput, TvAudio } from './tv-audio';
+import { isMediaFrame, REOPEN_MS, selectOutput, TvAudio } from './tv-audio';
 import type { ConfigStore } from './config';
 import type { SystemVolume } from './system';
 
@@ -73,6 +73,7 @@ describe('a chosen Windows output', () => {
       async setVolume(v: number) { if (this.found) Object.assign(os, { volume: v, muted: false }); return (this.state = { ...os }); },
       async setMuted(m: boolean) { os.muted = m; return (this.state = { ...os }); },
       async settled() { return this.state; },
+      where: 'target', async route() { return this.where; },
     };
     const frame = { url: 'http://127.0.0.1/', framesInSubtree: [] as unknown[], executeJavaScript: async (js: string) => {
       routes.push(JSON.parse(js.slice(js.lastIndexOf('({"') + 1, -1)));
@@ -83,11 +84,11 @@ describe('a chosen Windows output', () => {
       setAudioMuted: () => undefined, isAudioMuted: () => false, mainFrame: frame, executeJavaScript: async () => ({ outputs: [hdmi, music], defaultLabel: music.label }) };
     const value: Record<string, unknown> = { displayMode: 'independent', ...saved };
     const config = { value, update: (patch: object) => Object.assign(value, patch) } as unknown as ConfigStore;
-    const control = new TvAudio(config, {} as SystemVolume, () => 'Samsung', () => wc as never, device as never);
+    const control = new TvAudio(config, {} as SystemVolume, () => 'Samsung', () => wc as never, device as never, () => 42);
     control.attach(wc as never);
     await control.discover();
     await control.refresh();
-    return { control, os, value, routes, last: () => routes[routes.length - 1] };
+    return { control, os, value, routes, device, last: () => routes[routes.length - 1] };
   };
 
   it('is turned up itself: 100 on the remote is 100 in Windows', async () => {
@@ -116,5 +117,42 @@ describe('a chosen Windows output', () => {
     expect(t.os.volume).toBe(0.7);
     expect(t.control.state.volume).toBe(0.25);
     expect(t.last().level).toBe(0.25);
+  });
+
+  it('goes silent and opens the output again when Windows plays elsewhere', async () => {
+    const t = await setup({ volume: 1, muted: false }, { independentVolume: 1 });
+    vi.useFakeTimers();
+    try {
+      const tick = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); };
+      t.device.where = 'idle';
+      void t.control.verify(); await tick(500);
+      expect(t.last().blocked).toBe(false);
+      t.device.where = 'other';
+      void t.control.verify(); await tick(500);
+      expect(t.last().blocked).toBe(true);
+      expect(t.control.settings().audioStatus).toBe('ready');
+      await tick(5100); // Chromium needs more than 5 s of silence
+      expect(t.last().blocked).toBe(true);
+      await tick(REOPEN_MS - 5100);
+      expect(t.last().blocked).toBe(false);
+      await tick(1200); // still elsewhere: silent again, for longer, and the remote says so
+      expect(t.last().blocked).toBe(true);
+      expect(t.control.settings().audioStatus).toBe('failed');
+      await tick(REOPEN_MS + 100);
+      expect(t.last().blocked).toBe(true);
+      t.device.where = 'target';
+      await tick(REOPEN_MS + 1000);
+      expect(t.last().blocked).toBe(false);
+      expect(t.control.settings().audioStatus).toBe('ready');
+      expect(t.os.volume).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not take a stream that is just closing for a wrong output', async () => {
+    const t = await setup({ volume: 1, muted: false }, { independentVolume: 1 });
+    const answers = ['other', 'target'];
+    t.device.route = async () => answers.shift() || 'target';
+    await t.control.verify();
+    expect(t.last().blocked).toBe(false);
   });
 });

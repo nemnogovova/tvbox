@@ -10,6 +10,9 @@ type Output = NonNullable<TvSettings['audioOutput']>;
 type Devices = { outputs: Output[]; defaultLabel: string };
 type Route = { output: Output | null; level: number; blocked: boolean; independent: boolean };
 
+/** Chromium forgets a failed output 5 s after its last stream is closed. */
+export const REOPEN_MS = 6500;
+
 export function selectOutput(outputs: Output[], saved: Output | null | undefined, screenLabel: string): Output | null {
   if (saved) {
     const exact = outputs.find(o => o.id === saved.id);
@@ -139,8 +142,14 @@ export class TvAudio {
   /** the players were last told to play at full level (the output itself is turned down) */
   private fullLevel = false;
   private refreshing?: Promise<void>;
+  private checking = false;
+  /** all players are silent so that Chromium lets go of the output and opens it again */
+  private reopening = false;
+  private reopenTimer?: ReturnType<typeof setTimeout>;
+  private misses = 0;
   constructor(private config: ConfigStore, private system: SystemVolume, private screen: () => string | null,
-    private main: () => WebContents | undefined, /** Windows: volume of the chosen output itself */ private device?: SystemVolume) {}
+    private main: () => WebContents | undefined, /** Windows: volume of the chosen output itself */ private device?: SystemVolume,
+    /** Windows: the process that plays TVBox's sound */ private soundPid?: () => number | undefined) {}
 
   get independent() { return this.config.value.displayMode === 'independent'; }
   get state() {
@@ -152,13 +161,13 @@ export class TvAudio {
   private get output() {
     return selectOutput(this.available.outputs, this.config.value.audioOutput, this.screen() || '');
   }
-  private get blocked() { return this.independent && (!this.output || this.screen() === null || (!this.steersDevice && this.state.muted)); }
+  private get blocked() { return this.independent && (this.reopening || !this.output || this.screen() === null || (!this.steersDevice && this.state.muted)); }
   private get stuck() {
     return this.settled && !this.blocked && Array.from(this.views).some(wc => !wc.isDestroyed() && !wc.isLoadingMainFrame() && wc.isAudioMuted());
   }
   settings(): Partial<TvSettings> {
     return { audioOutputs: this.available.outputs, audioDefault: this.available.defaultLabel, audioCurrent: this.output?.label,
-      audioStatus: this.screen() === null ? 'no_screen' : !this.output ? 'no_output' : this.failed ? 'failed' : 'ready' };
+      audioStatus: this.screen() === null ? 'no_screen' : !this.output ? 'no_output' : this.failed || this.misses > 1 ? 'failed' : 'ready' };
   }
   async refresh() {
     if (!this.independent) await this.system.refresh();
@@ -212,8 +221,51 @@ export class TvAudio {
     this.apply();
     return this.state;
   }
+  /**
+   * When Chromium fails to open the chosen output once (a TV still waking up), it silently plays into
+   * the Windows default output while sinkId keeps naming the chosen one. It tries the chosen output
+   * again only after every stream to it has been closed for 5 s, which never happens during a video.
+   * So ask Windows where the sound goes; if elsewhere, go silent long enough and open it again.
+   */
+  async verify(): Promise<void> {
+    const pid = this.soundPid?.();
+    if (this.checking || !pid || !this.steersDevice || this.blocked || !this.settled) return;
+    this.checking = true;
+    const rev = this.generation;
+    try {
+      let route = await this.device!.route(pid);
+      if (route === 'other') { // twice in a row: the old stream may only be closing
+        await new Promise((r) => setTimeout(r, 400));
+        route = await this.device!.route(pid);
+      }
+      if (rev !== this.generation || !this.steersDevice || this.blocked) return;
+      if (route === 'target') this.misses = 0;
+      if (route === 'other') this.reopen();
+    } finally {
+      this.checking = false;
+    }
+  }
+  private reopen() {
+    this.misses++;
+    const wait = Math.min(60_000, REOPEN_MS * 2 ** (this.misses - 1));
+    console.warn(`[audio] Windows plays TVBox elsewhere, not into ${this.output?.label}: reopening in ${wait} ms (${this.misses})`);
+    this.reopening = true;
+    this.apply();
+    clearTimeout(this.reopenTimer);
+    this.reopenTimer = setTimeout(() => {
+      this.reopening = false;
+      this.apply();
+      this.verifySoon();
+    }, wait);
+    this.reopenTimer.unref?.();
+  }
+  private verifySoon() {
+    const t = setTimeout(() => void this.verify(), 700);
+    t.unref?.();
+  }
   attach(wc: WebContents) {
     this.views.add(wc);
+    wc.on('audio-state-changed', (e) => { if (e.audible) this.verifySoon(); });
     if (this.independent) wc.setAudioMuted(true);
     wc.once('destroyed', () => this.views.delete(wc));
     wc.on('did-start-navigation', (_e, url, inplace, main) => {
@@ -260,6 +312,7 @@ export class TvAudio {
     this.settled = false;
     this.failed = false;
     const changing = output?.id !== this.lastOutput;
+    if (changing) this.misses = 0;
     this.lastOutput = output?.id;
     for (const wc of this.views) {
       if (wc.isDestroyed()) continue;

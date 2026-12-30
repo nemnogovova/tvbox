@@ -167,7 +167,8 @@ async function main(): Promise<void> {
   const tvDisplay = () => placement().display;
   const waiting = () => independent() && !placement().fullscreen;
   const outputVolume = process.platform === 'win32' ? new SystemVolume() : undefined;
-  const volume = new TvAudio(config, platform.volume, () => waiting() ? null : (tvDisplay().label || ''), () => win?.webContents, outputVolume);
+  const volume = new TvAudio(config, platform.volume, () => waiting() ? null : (tvDisplay().label || ''), () => win?.webContents, outputVolume,
+    () => app.getAppMetrics().find((p) => p.serviceName === 'audio.mojom.AudioService')?.pid);
   youtube.on('view', (wc: WebContents) => volume.attach(wc));
   /** What the TVBox page needs to draw itself (interface size). */
   /** Guest jukebox: the QR in the corner of the TV (only while the server can take the guests' songs) */
@@ -1307,7 +1308,10 @@ async function main(): Promise<void> {
   }, 30_000);
   void volume.refresh().then(() => player.emit('state', player.state()));
   setInterval(() => {
-    if (independent() && !waiting()) void volume.discover();
+    if (independent() && !waiting()) {
+      void volume.discover();
+      void volume.verify();
+    }
     const before = { ...volume.state };
     void volume.refresh().then((v) => {
       if (v.volume !== before.volume || v.muted !== before.muted) conn.emitEvent(Events.PLAYER_STATE, player.state());

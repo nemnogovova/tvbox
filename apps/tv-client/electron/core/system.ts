@@ -40,6 +40,14 @@ interface IPropertyStore { int f(); int g(); int GetValue(ref PropKey key, out P
 interface IMMDeviceCollection { int GetCount(out int n); int Item(int i, out IMMDevice dev); }
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IMMDeviceEnumerator { int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection all); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceAny { int Activate(ref Guid id, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+[Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionManager2 { int f(); int g(); int GetSessionEnumerator(out IAudioSessionEnumerator e); }
+[Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionEnumerator { int GetCount(out int n); int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object s); }
+[Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioSessionControl2 { int GetState(out int s); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int GetProcessId(out uint pid); }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
 public static class TvboxAudio {
   [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
@@ -68,6 +76,29 @@ public static class TvboxAudio {
     return found;
   }
   public static bool Exists() { return Target == "" || Find(new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator) != null; }
+  // Where the process is really playing right now: Windows knows, the player only believes.
+  public static string Route(uint pid) {
+    IMMDeviceCollection all; int n; bool here = false, elsewhere = false;
+    Marshal.ThrowExceptionForHR((new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator).EnumAudioEndpoints(0, 1, out all));
+    Marshal.ThrowExceptionForHR(all.GetCount(out n));
+    for (int i = 0; i < n; i++) {
+      IMMDevice dev; object o; IAudioSessionEnumerator list; int count;
+      if (all.Item(i, out dev) != 0) continue;
+      var id = typeof(IAudioSessionManager2).GUID;
+      if (((IMMDeviceAny)(object)dev).Activate(ref id, 23, IntPtr.Zero, out o) != 0) continue;
+      if (((IAudioSessionManager2)o).GetSessionEnumerator(out list) != 0 || list.GetCount(out count) != 0) continue;
+      for (int j = 0; j < count; j++) {
+        object s; int state; uint owner;
+        if (list.GetSession(j, out s) != 0) continue;
+        var c = (IAudioSessionControl2)s;
+        if (c.GetState(out state) != 0 || state != 1) continue;
+        c.GetProcessId(out owner);
+        if (owner != pid) continue;
+        if (Name(dev) == Target) here = true; else elsewhere = true;
+      }
+    }
+    return elsewhere ? "other" : here ? "target" : "idle";
+  }
   static IAudioEndpointVolume Vol() {
     var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
     IMMDevice dev = null;
@@ -95,6 +126,7 @@ while ($true) {
     $b = $p[$p.Length - 1]
     [TvboxAudio]::Target = if ($b -eq '-') { '' } else { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
     if (-not [TvboxAudio]::Exists()) { [Console]::Out.WriteLine('none'); continue }
+    if ($p[0] -eq 'route') { [Console]::Out.WriteLine('route ' + [TvboxAudio]::Route([uint32]$p[1])); continue }
     if ($p[0] -eq 'set') { [TvboxAudio]::SetVolume([float]::Parse($p[1], $inv)) }
     elseif ($p[0] -eq 'mute') { [TvboxAudio]::SetMute($p[1] -eq '1') }
     $v = [TvboxAudio]::GetVolume().ToString($inv)
@@ -105,6 +137,8 @@ while ($true) {
   }
 }
 `;
+
+export type AudioRoute = 'target' | 'other' | 'idle';
 
 export interface VolumeState {
   volume: number;
@@ -170,7 +204,16 @@ export class SystemVolume {
     return ps;
   }
 
-  private psCommand(cmd: string): Promise<VolumeState | null> {
+  private async psCommand(cmd: string): Promise<VolumeState | null> {
+    const line = await this.ask(cmd);
+    if (line === null) return null;
+    const m = /^ok ([\d.]+) ([01])/.exec(line);
+    if (m) this.found = true;
+    else if (line === 'none') this.found = false;
+    return m ? { volume: Number(m[1]), muted: m[2] === '1' } : null;
+  }
+
+  private ask(cmd: string): Promise<string | null> {
     const ps = this.startPs();
     if (!ps) return Promise.resolve(null);
     const target = this.target;
@@ -179,11 +222,7 @@ export class SystemVolume {
       this.queue.push((line) => {
         clearTimeout(t);
         // the output was changed meanwhile: this answer is about the previous one
-        if (target !== this.target) return resolve(null);
-        const m = /^ok ([\d.]+) ([01])/.exec(line);
-        if (m) this.found = true;
-        else if (line === 'none') this.found = false;
-        resolve(m ? { volume: Number(m[1]), muted: m[2] === '1' } : null);
+        resolve(target === this.target ? line : null);
       });
       ps.stdin.write(`${cmd} ${target ? Buffer.from(target, 'utf-8').toString('base64') : '-'}\r\n`);
     });
@@ -230,6 +269,13 @@ export class SystemVolume {
     this.want = v;
     if (!this.applying) this.applying = this.apply().finally(() => (this.applying = null));
     return this.state;
+  }
+
+  /** Windows: where this process is really playing now; null when it cannot be told. */
+  async route(pid: number): Promise<AudioRoute | null> {
+    const line = this.target ? await this.ask(`route ${pid}`) : null;
+    const m = /^route (target|other|idle)$/.exec(line || '');
+    return m ? (m[1] as AudioRoute) : null;
   }
 
   /** Wait until the OS has the last requested volume (tests, shutdown). */
