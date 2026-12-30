@@ -15,7 +15,7 @@ import {
 import { Events, type IndexerKind, type IndexerStatus, type PowerAction, type SponsorSkipMode, type TvSettings } from '@tvbox/shared';
 import { FastForward, FolderOpen, Minus, MonitorCog, Plus } from 'lucide-react';
 import { useTvSettings } from '../store/tvSettings';
-import { Clapperboard, Download, House, Globe, PlugZap } from 'lucide-react';
+import { Clapperboard, House, Globe, PlugZap } from 'lucide-react';
 import { act, changeServer, dropDirect, isOwner, request, setupDirect, useStore, errorText, toast } from '../store/store';
 import { Section, Spinner, Toggle, cx } from '../components/ui';
 import { AddTv } from '../components/ScreenPicker';
@@ -556,7 +556,7 @@ export function ConnectionCard() {
   );
 }
 
-/** Torrent search for the catalog: Jackett / Prowlarr (found automatically when installed on the TV PC). */
+/** Torrent search for the catalog: trackers built into TVBox, plus an optional Jackett / Prowlarr. */
 export function IndexerCard() {
   const tvOnline = useStore((st) => st.presence.tvConnected);
   const [s, setS] = useState<TvSettings | null>(null);
@@ -586,7 +586,7 @@ export function IndexerCard() {
         setKey(r.data.indexer.apiKey);
         setManual(true);
       }
-      if (r.data.indexerStatus?.mode !== 'none') void test();
+      void test();
     });
   }, [tvOnline]);
   if (!tvOnline || !s) return null;
@@ -615,48 +615,57 @@ export function IndexerCard() {
       setManual(false);
       setUrl('');
       setKey('');
-      if (r.data.indexerStatus?.mode !== 'none') void test();
+      void test();
     }
   };
+  const toggle = async (id: string, on: boolean) => {
+    const off = (status?.sources || []).filter((x) => (x.id === id ? !on : !x.enabled)).map((x) => x.id);
+    setStatus((st) => st && { ...st, sources: st.sources?.map((x) => (x.id === id ? { ...x, enabled: on, ok: undefined, error: undefined } : x)) });
+    const r = await request<TvSettings>(Events.TV_SETTINGS_UPDATE, { trackersOff: off });
+    if (!r.ok) toast(errorText(r.error), 'error');
+    void test();
+  };
 
+  const own = status && (status.mode === 'auto' || status.mode === 'configured') ? status : null;
   const name = status?.kind === 'prowlarr' ? 'Prowlarr' : 'Jackett';
   return (
     <Section title="Поиск раздач для каталога" icon={<Clapperboard size={18} />} right={testing ? <Spinner size={16} /> : null}>
-      <div className="flex items-start gap-3 rounded-2xl bg-ink-800 p-4">
-        <span className={cx('mt-1 h-2.5 w-2.5 shrink-0 rounded-full', status?.error ? 'bg-bad' : status && status.mode !== 'none' ? 'bg-ok' : 'bg-fg-dim')} />
-        <div className="min-w-0 flex-1 text-sm">
-          {!status || status.mode === 'none' ? (
-            <>
-              <div className="font-bold">Не настроен</div>
-              <div className="mt-0.5 text-fg-muted">Установите Jackett или Prowlarr на ПК с TVBox и добавьте в нём свои трекеры — TVBox подхватит его сам.</div>
-            </>
-          ) : (
-            <>
-              <div className="font-bold">
-                {name} {status.mode === 'auto' ? '· найден на ПК автоматически' : '· указан вручную'}
+      {status && !status.sources && (
+        <p className="mb-3 rounded-2xl bg-warn/10 p-4 text-sm text-warn">Обновите TVBox на телевизоре: в новой версии поиск по трекерам встроен.</p>
+      )}
+      {!!status?.sources?.length && (
+        <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-ink-800 px-4">
+          {status.sources.map((x) => (
+            <div key={x.id} className="flex items-center gap-3 py-3">
+              <span className={cx('h-2.5 w-2.5 shrink-0 rounded-full', !x.enabled || x.ok === undefined ? 'bg-fg-dim' : x.ok ? 'bg-ok' : 'bg-bad')} />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold">{x.name}</div>
+                <div className={cx('text-xs', x.enabled && x.error ? 'text-bad' : 'text-fg-muted')}>{(x.enabled && x.error) || x.note}</div>
               </div>
-              <div className="mt-0.5 truncate font-mono text-xs text-fg-dim">{status.url}</div>
-              <div className={cx('mt-1 text-xs', status.error ? 'text-bad' : 'text-fg-muted')}>
-                {status.error ? status.error : status.trackers !== undefined ? `Трекеров подключено: ${status.trackers}` : 'проверяем…'}
-                {status.trackers === 0 && !status.error && ' — добавьте трекеры в веб-интерфейсе ' + name}
-              </div>
-            </>
-          )}
+              <Toggle checked={x.enabled} disabled={testing} onChange={(v) => void toggle(x.id, v)} />
+            </div>
+          ))}
         </div>
-      </div>
+      )}
+      {own && (
+        <div className="mt-3 flex items-start gap-3 rounded-2xl bg-ink-800 p-4">
+          <span className={cx('mt-1 h-2.5 w-2.5 shrink-0 rounded-full', own.error ? 'bg-bad' : 'bg-ok')} />
+          <div className="min-w-0 flex-1 text-sm">
+            <div className="font-bold">
+              {name} {own.mode === 'auto' ? '· найден на ПК' : '· указан вручную'}
+            </div>
+            <div className={cx('mt-0.5 text-xs', own.error ? 'text-bad' : 'text-fg-muted')}>
+              {own.error ? own.error : own.trackers !== undefined ? `Трекеров подключено: ${own.trackers}` : 'проверяем…'}
+            </div>
+          </div>
+        </div>
+      )}
       <div className="mt-3 flex flex-wrap gap-2">
-        {(!status || status.mode === 'none') && (
-          <button className="btn-primary" onClick={() => void openExternal('https://github.com/Jackett/Jackett/releases/latest')}>
-            <Download size={16} /> Скачать Jackett
-          </button>
-        )}
-        {status && status.mode !== 'none' && (
-          <button className="btn-soft" disabled={testing} onClick={test}>
-            <PlugZap size={16} /> Проверить
-          </button>
-        )}
+        <button className="btn-soft" disabled={testing} onClick={test}>
+          <PlugZap size={16} /> Проверить
+        </button>
         <button className="btn-ghost" onClick={() => setManual((m) => !m)}>
-          {manual ? 'Скрыть ручную настройку' : 'Указать вручную'}
+          {manual ? 'Скрыть' : 'Свой Jackett или Prowlarr'}
         </button>
       </div>
       {manual && (
@@ -677,7 +686,7 @@ export function IndexerCard() {
         </div>
       )}
       <p className="mt-3 text-xs leading-relaxed text-fg-dim">
-        Трекеры и аккаунты на них живут в Jackett / Prowlarr на вашем ПК. TVBox только спрашивает их, выбирает лучшие раздачи (качество, озвучка, сиды) и сразу запускает просмотр.
+        Трекеры встроены в TVBox и работают без аккаунтов. Jackett или Prowlarr нужны, только если хотите добавить закрытые трекеры со своим логином.
       </p>
     </Section>
   );

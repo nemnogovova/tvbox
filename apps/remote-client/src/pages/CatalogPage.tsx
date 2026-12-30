@@ -35,6 +35,7 @@ import {
   type TorrentResult,
   type TorrentSearchResult,
   type IndexerStatus,
+  type TvSettings,
 } from '@tvbox/shared';
 import { act, control, errorText, isOwner, request, toast, useStore } from '../store/store';
 import { useBack } from '../lib/back';
@@ -119,7 +120,7 @@ export function CatalogPage({ onWatch, onOpenSettings, hideSearch }: { onWatch?:
   else
     body = (
       <div className="flex flex-col gap-7">
-        {home.indexer?.mode === 'none' && <IndexerSetup owner={owner} onOpenSettings={onOpenSettings} onReady={() => load(true)} />}
+        {home.indexer?.mode === 'none' && <IndexerSetup owner={owner} status={home.indexer} onOpenSettings={onOpenSettings} onReady={() => load(true)} />}
         <Hero items={home.hero} onOpen={open} />
         <GenreChips home={home} onPick={(b) => setBrowse(b)} />
         {home.sections.map((sec) => (
@@ -817,7 +818,7 @@ function ReleasesPanel({
           <div className="min-w-0 flex-1">
             <div className="truncate font-bold">{details.title}</div>
             <div className="text-xs text-fg-dim">
-              {res ? `Найдено раздач: ${res.results.length}` : error === 'no_indexer' ? 'Поиск раздач ещё не настроен' : error ? 'Поиск не удался' : 'Ищем раздачи на трекерах…'}
+              {res ? `Найдено раздач: ${res.results.length}` : error === 'no_indexer' ? 'Поиск раздач выключен' : error ? 'Поиск не удался' : 'Ищем раздачи на трекерах…'}
             </div>
           </div>
           <button className="icon-btn -mr-2" onClick={onClose} aria-label="Закрыть">
@@ -961,33 +962,18 @@ function ReleaseRow({
   );
 }
 
-/** Step-by-step setup of torrent search (Jackett on the TV PC) with a "check" button. */
-export function IndexerSetup({ owner, onOpenSettings, onReady, compact }: { owner: boolean; onOpenSettings?: () => void; onReady?: () => void; compact?: boolean }) {
-  const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<IndexerStatus | null>(null);
-  const check = async () => {
-    setChecking(true);
-    const r = await request<IndexerStatus>(Events.INDEXER_TEST, {}, 45000);
-    setChecking(false);
-    if (!r.ok || !r.data) return toast(errorText(r.error), 'error');
-    setResult(r.data);
-    if (r.data.mode !== 'none' && !r.data.error && (r.data.trackers ?? 0) > 0) {
-      toast(`Поиск раздач подключён: трекеров — ${r.data.trackers}`, 'success');
-      onReady?.();
-    }
+/** Shown only when there is nothing to search with: the built-in trackers are off or TVBox on the TV is old. */
+function IndexerSetup({ owner, status, onOpenSettings, onReady, compact }: { owner: boolean; status?: IndexerStatus; onOpenSettings?: () => void; onReady?: () => void; compact?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const outdated = !!status && !status.sources;
+  const enable = async () => {
+    setBusy(true);
+    const r = await request<TvSettings>(Events.TV_SETTINGS_UPDATE, { trackersOff: [] });
+    setBusy(false);
+    if (!r.ok) return toast(errorText(r.error), 'error');
+    if (!r.data?.indexerStatus?.sources) return toast(errorText('tv_outdated'), 'error');
+    onReady?.();
   };
-  const steps: ReactNode[] = [
-    <>
-      Скачайте и установите <b className="text-fg">Jackett</b> на ПК, где работает TVBox — это бесплатная программа-поисковик по трекерам.
-    </>,
-    <>
-      После установки Jackett откроется в браузере ПК (адрес <span className="font-mono text-fg">127.0.0.1:9117</span>).
-    </>,
-    <>
-      Нажмите <b className="text-fg">«+ Add indexer»</b> и добавьте трекеры, которыми пользуетесь: открытые — сразу, закрытые — со своим логином.
-    </>,
-    <>Нажмите «Проверить» — TVBox найдёт Jackett сам, вводить ничего не нужно.</>,
-  ];
   return (
     <div className={cx('rounded-3xl border border-ember/25 bg-gradient-to-br from-ember/[0.08] to-transparent', compact ? 'p-4' : 'p-5')}>
       <div className="flex items-center gap-3">
@@ -995,42 +981,24 @@ export function IndexerSetup({ owner, onOpenSettings, onReady, compact }: { owne
           <Clapperboard size={22} />
         </span>
         <div>
-          <div className="text-[15px] font-extrabold">Подключите поиск раздач</div>
-          <div className="text-xs text-fg-dim">Один раз — и «Смотреть» работает для любого фильма</div>
+          <div className="text-[15px] font-extrabold">{outdated ? 'Обновите TVBox на телевизоре' : 'Поиск раздач выключен'}</div>
+          <div className="text-xs text-fg-dim">
+            {outdated ? 'В новой версии поиск по трекерам встроен, настраивать ничего не нужно' : owner ? 'Все трекеры отключены в настройках' : 'Включить его может владелец телевизора'}
+          </div>
         </div>
       </div>
-      <ol className="mt-4 flex flex-col gap-2.5">
-        {steps.map((st, i) => (
-          <li key={i} className="flex gap-3 text-[13px] leading-snug text-fg-muted">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink-700 text-[11px] font-extrabold text-fg">{i + 1}</span>
-            <span className="pt-0.5">{st}</span>
-          </li>
-        ))}
-      </ol>
-      {result && (
-        <p className={cx('mt-3 rounded-xl px-3 py-2 text-xs', result.mode === 'none' || result.error || !result.trackers ? 'bg-warn/10 text-warn' : 'bg-ok/10 text-ok')}>
-          {result.mode === 'none'
-            ? 'Jackett на ПК пока не найден. Он установлен и запущен?'
-            : result.error
-              ? `Jackett найден, но ответил ошибкой: ${result.error}`
-              : result.trackers
-                ? `Готово: трекеров — ${result.trackers}`
-                : 'Jackett найден, но в нём нет ни одного трекера — добавьте их кнопкой «+ Add indexer»'}
-        </p>
-      )}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <button className="btn-primary" onClick={() => void openExternal('https://github.com/Jackett/Jackett/releases/latest/download/Jackett.Installer.Windows.exe')}>
-          <Download size={16} /> Скачать Jackett
-        </button>
-        <button className="btn-soft" disabled={checking} onClick={check}>
-          {checking ? <Spinner size={15} /> : <Check size={16} />} Проверить
-        </button>
-        {owner && onOpenSettings && (
-          <button className="btn-ghost" onClick={onOpenSettings}>
-            Указать вручную
+      {owner && !outdated && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button className="btn-primary" disabled={busy} onClick={enable}>
+            {busy ? <Spinner size={15} /> : <Check size={16} />} Включить
           </button>
-        )}
-      </div>
+          {onOpenSettings && (
+            <button className="btn-ghost" onClick={onOpenSettings}>
+              Выбрать трекеры
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

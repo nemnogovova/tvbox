@@ -33,6 +33,18 @@ describe('parseRelease', () => {
     expect(d).toMatchObject({ season: 1, seasonTo: 10, pack: true, quality: '720p' });
   });
 
+  it('reads the audio marks of Kinozal and Rutor', () => {
+    const tag = (t: string) => parseRelease(t).tags.filter((x) => /Дубл|голос|Автор|Субт/.test(x)).join();
+    expect(tag('Синтел / Sintel / 2010 / ДБ, СТ / BDRip (1080p)')).toBe('Дубляж');
+    expect(tag('Синтел / Sintel / 2010 / ПМ, АП (Гаврилов) / BDRip')).toBe('Многоголосый');
+    expect(tag('Синтел / Sintel / 2010 / АП (Дольский), СТ / BDRip')).toBe('Авторский');
+    expect(tag('Синтел / Sintel / 2010 / СТ / BDRip')).toBe('Субтитры');
+    expect(tag('Синтел / Sintel (2010) BDRip | P2')).toBe('Многоголосый');
+    expect(parseRelease('Синтел / 2010 / РУ / WEB-DL (720p)').russianAudio).toBe(true);
+    expect(parseRelease('Sintel 2010 BDRip Original + Rus Sub').russianAudio).toBe(false);
+    expect(parseRelease('Синтел (2010) BDRemux | 4К | SDR').quality).toBe('2160p');
+  });
+
   it('flags camrips', () => {
     expect(parseRelease('Movie 2026 CAMRip').cam).toBe(true);
     expect(parseRelease('Movie 2026 HDTS 1080p').cam).toBe(true);
@@ -58,6 +70,17 @@ describe('rankRelease', () => {
     expect(wrong.matched).toBe(false);
     expect(good.score).toBeGreaterThan(cam.score);
     expect(good.score).toBeGreaterThan(wrong.score);
+  });
+  it('puts a Russian release above a foreign one with more seeds, but not a dead one', () => {
+    const w = { titles: ['Синтел', 'Sintel'], year: 2010, type: 'movie' as const };
+    const s = (title: string, seeders: number) => rankRelease({ title, size: 5e9, seeders, wanted: w }).score;
+    const foreign = s('Sintel.2010.1080p.BluRay.x264', 100);
+    expect(s('Синтел / Sintel / 2010 / ДБ / BDRip (1080p)', 5)).toBeGreaterThan(foreign);
+    expect(s('Синтел / Sintel / 2010 / ДБ / BDRip (1080p)', 0)).toBeLessThan(foreign);
+    // no Russian title in the request: nothing to prefer
+    expect(rankRelease({ title: 'Sintel 2010 1080p', size: 5e9, seeders: 9, wanted: { ...w, titles: ['Sintel'] } }).score).toBe(
+      rankRelease({ title: 'Sintel 2010 1080p', size: 5e9, seeders: 9, wanted: w }).score + 200,
+    );
   });
   it('checks the season of series', () => {
     const w = { titles: ['Извне', 'From'], type: 'tv' as const, season: 2 };

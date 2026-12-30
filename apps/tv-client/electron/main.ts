@@ -58,6 +58,7 @@ import { SystemMonitor } from './core/monitor';
 import { IptvService, iptvProxyRoute } from './core/iptv';
 import { LOCAL_SERVER, lanAddress, startLocalServer, systemNics, type LocalServer } from './core/local-server';
 import { SystemVolume } from './core/system';
+import { BuiltinTrackers } from './core/trackers';
 import { TvAudio } from './core/tv-audio';
 import { DirectServer } from './core/direct';
 import { HomeFeedService } from './core/home-feed';
@@ -182,7 +183,7 @@ async function main(): Promise<void> {
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb, details) => cb(perm !== 'media' || details.isMainFrame));
   const desktop = platform.desktop;
   const catalog = new CatalogService(tmdb, () => library.list());
-  const indexer = new IndexerClient(() => config.value.indexer);
+  const indexer = new IndexerClient(() => config.value.indexer, new BuiltinTrackers(() => config.value.trackersOff));
   // catalog info of torrents started from the catalog (title, poster, TMDb id)
   const torrentMeta = new Map<string, TorrentMeta>(Object.entries(db.getJson<Record<string, TorrentMeta>>('torrent:meta') || {}));
   const saveTorrentMeta = () => db.setJson('torrent:meta', Object.fromEntries(torrentMeta));
@@ -750,6 +751,7 @@ async function main(): Promise<void> {
     if (typeof p.downloadDir === 'string' && p.downloadDir.trim()) patch.downloadDir = p.downloadDir.trim();
     if (typeof p.autostart === 'boolean') patch.autostart = p.autostart;
     if (typeof p.language === 'string') patch.language = p.language;
+    if (p.trackersOff !== undefined) patch.trackersOff = BuiltinTrackers.known(p.trackersOff);
     if (p.indexer === null) patch.indexer = null;
     else if (p.indexer && typeof p.indexer === 'object') {
       const ix = p.indexer as Partial<IndexerSettings>;

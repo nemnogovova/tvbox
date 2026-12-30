@@ -78,7 +78,8 @@ describe('DirectServer', () => {
     const owner = await connect(port);
     await ask(owner, Events.DIRECT_HELLO, { ticket: signDirectTicket(server.key, { u: 'o', n: 'Вова', r: 'owner', h: 'home1', x: Date.now() + hour }) });
     expect(await ask(owner, Events.TV_SETTINGS_UPDATE, { lanDirect: true })).toEqual({ ok: true });
-    expect(server.clients).toBe(4);
+    // the stranger is thrown out 50 ms after the bad ticket: here it may be still in or already gone
+    expect([3, 4]).toContain(server.clients);
 
     // TV → phones that showed a ticket (not the stranger)
     const got = new Promise((r) => owner.once(Events.PLAYER_STATE, r));

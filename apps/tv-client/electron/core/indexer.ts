@@ -9,25 +9,13 @@ import {
   type TorrentResult,
   type TorrentSearchResult,
 } from '@tvbox/shared';
+import { UA, magnetHash, type BuiltinTrackers, type Raw } from './trackers';
 
 /**
- * Torrent search through the user's own Jackett or Prowlarr.
- * Those tools hold the tracker accounts and do the scraping; TVBox only asks them and ranks
- * the answers. When nothing is configured, a Jackett / Prowlarr installed on this PC is found
- * automatically (its API key is read from its own config file), so usually there's nothing to set up.
+ * Torrent search: the trackers built into TVBox (trackers.ts), so there is nothing to install,
+ * plus the user's own Jackett or Prowlarr if there is one (for trackers with accounts). One
+ * installed on this PC is found automatically: its API key is read from its own config file.
  */
-
-interface Raw {
-  title: string;
-  size: number;
-  seeders: number;
-  leechers: number;
-  tracker: string;
-  publishedAt?: number;
-  magnet?: string;
-  link?: string;
-  infoHash?: string;
-}
 
 interface JackettResponse {
   Results?: {
@@ -97,7 +85,7 @@ export class IndexerClient {
   private detected: { at: number; value: IndexerSettings | null } | null = null;
   private cache = new Map<string, { at: number; value: TorrentSearchResult }>();
 
-  constructor(private readonly configured: () => IndexerSettings | null | undefined) {}
+  constructor(private readonly configured: () => IndexerSettings | null | undefined, private readonly builtin?: BuiltinTrackers) {}
 
   /** Settings in use: configured ones, or a local Jackett / Prowlarr. */
   settings(): { s: IndexerSettings | null; mode: IndexerStatus['mode'] } {
@@ -109,14 +97,18 @@ export class IndexerClient {
 
   async status(test = false): Promise<IndexerStatus> {
     const { s, mode } = this.settings();
-    if (!s) return { mode: 'none' };
-    const base: IndexerStatus = { mode, kind: s.kind, url: s.url };
-    if (!test) return base;
-    try {
-      return { ...base, trackers: await this.test(s) };
-    } catch (e) {
-      return { ...base, error: (e as Error).message };
-    }
+    const own = async (): Promise<IndexerStatus> => {
+      if (!s) return { mode: this.builtin?.enabled.length ? 'builtin' : 'none' };
+      const base: IndexerStatus = { mode, kind: s.kind, url: s.url };
+      if (!test) return base;
+      try {
+        return { ...base, trackers: await this.test(s) };
+      } catch (e) {
+        return { ...base, error: (e as Error).message };
+      }
+    };
+    const [status, sources] = await Promise.all([own(), test ? this.builtin?.check() : this.builtin?.list()]);
+    return sources ? { ...status, sources } : status;
   }
 
   /** Number of trackers the indexer has; throws with a readable error. */
@@ -191,7 +183,8 @@ export class IndexerClient {
    */
   async search(opts: { titles?: string[]; year?: number; type?: 'movie' | 'tv'; season?: number; query?: string }): Promise<TorrentSearchResult> {
     const { s } = this.settings();
-    if (!s) throw new Error('no_indexer');
+    const builtin = this.builtin?.enabled.length ? this.builtin : null;
+    if (!s && !builtin) throw new Error('no_indexer');
     const type = opts.type || 'movie';
     const titles = (opts.titles || []).filter(Boolean);
     const queries = opts.query?.trim()
@@ -207,12 +200,12 @@ export class IndexerClient {
         ).slice(0, 3);
     if (!queries.length) return { results: [], queries: [] };
 
-    const key = JSON.stringify([s.url, queries, type, opts.season]);
+    const key = JSON.stringify([s?.url, builtin?.enabled.map((x) => x.id), queries, type, opts.season, !!opts.query]);
     const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.value;
+    if (hit && Date.now() - hit.at < (hit.value.errors ? 1 : 10) * 60 * 1000) return hit.value;
 
     const cats = opts.query ? null : CATEGORIES[type];
-    const runs = await Promise.allSettled(queries.map((q) => this.query(s, q, cats)));
+    const [runs, open] = await Promise.all([Promise.allSettled(s ? queries.map((q) => this.query(s, q, cats)) : []), builtin?.search(queries, !opts.query)]);
     let raw: Raw[] = [];
     const errors = new Set<string>();
     for (const r of runs) {
@@ -221,24 +214,33 @@ export class IndexerClient {
         r.value.errors.forEach((e) => errors.add(e));
       } else errors.add(r.reason?.message || 'error');
     }
+    if (open) {
+      raw.push(...open.results);
+      open.errors.forEach((e) => errors.add(e));
+    }
     // some trackers file things under their own categories: retry once without the category filter
-    if (raw.length < 5 && cats && runs.some((r) => r.status === 'fulfilled')) {
+    if (s && raw.length < 5 && cats && runs.some((r) => r.status === 'fulfilled')) {
       const again = await Promise.allSettled(queries.map((q) => this.query(s, q, null)));
       for (const r of again) if (r.status === 'fulfilled') raw.push(...r.value.results);
     }
-    if (!raw.length && runs.every((r) => r.status === 'rejected')) {
-      throw new Error((runs[0] as PromiseRejectedResult).reason?.message || 'indexer_failed');
+    if (!raw.length && !open?.answered && runs.every((r) => r.status === 'rejected')) {
+      throw new Error(open ? 'Трекеры не ответили. Проверьте интернет на компьютере с TVBox' : (runs[0] as PromiseRejectedResult).reason?.message || 'indexer_failed');
     }
 
     // merge duplicates (same infohash or the same name on several trackers)
     const byKey = new Map<string, Raw>();
     for (const r of raw) {
       if (!r.title || (!r.magnet && !r.link)) continue;
+      r.infoHash ||= magnetHash(r.magnet);
       const k = (r.infoHash || '').toLowerCase() || `${r.title.toLowerCase()}|${Math.round(r.size / 1e6)}`;
       const prev = byKey.get(k);
       if (!prev || r.seeders > prev.seeders) byKey.set(k, r);
     }
-    raw = Array.from(byKey.values());
+    // the same release from the tracker itself (no hash until it is opened) and from an index: keep the magnet
+    const hashed = Array.from(byKey.values()).filter((r) => r.magnet && r.size);
+    raw = Array.from(byKey.values()).filter(
+      (r) => r.magnet || r.infoHash || !hashed.some((h) => h.tracker.includes(r.tracker) && Math.abs(h.size - r.size) < r.size * 0.005),
+    );
 
     const wanted = { titles: titles.length ? titles : queries, year: opts.year, type, season: opts.season };
     const results: TorrentResult[] = raw
@@ -251,7 +253,7 @@ export class IndexerClient {
           size: r.size,
           seeders: r.seeders,
           leechers: r.leechers,
-          tracker: r.tracker,
+          tracker: r.tracker.split(', ').slice(0, 3).join(', '),
           publishedAt: r.publishedAt,
           magnet: r.magnet,
           link: r.magnet ? undefined : r.link,
@@ -268,6 +270,7 @@ export class IndexerClient {
       .slice(0, 80);
 
     const value: TorrentSearchResult = { results, queries, errors: errors.size ? Array.from(errors).slice(0, 6) : undefined };
+    // somebody did not answer: ask again soon instead of repeating the poorer list for long
     this.cache.set(key, { at: Date.now(), value });
     if (this.cache.size > 50) this.cache.delete(this.cache.keys().next().value as string);
     return value;
@@ -281,7 +284,7 @@ export class IndexerClient {
     let url = link;
     for (let i = 0; i < 5; i++) {
       if (url.startsWith('magnet:')) return { magnet: url };
-      const res = await fetchWithTimeout(url, { redirect: 'manual' }, 30000);
+      const res = await fetchWithTimeout(url, { redirect: 'manual', headers: { 'User-Agent': UA } }, 30000);
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
         if (!loc) break;
@@ -292,14 +295,20 @@ export class IndexerClient {
       const buf = Buffer.from(await res.arrayBuffer());
       // a .torrent is a bencoded dictionary: starts with "d"
       if (buf[0] === 0x64) return { buffer: buf };
-      const text = buf.toString('utf-8', 0, Math.min(buf.length, 4000));
+      const text = buf.toString('utf-8', 0, Math.min(buf.length, 1_000_000));
       const m = /magnet:\?[^"'<\s]+/.exec(text);
-      if (m) return { magnet: m[0].replace(/&amp;/g, '&') };
+      if (m) return { magnet: withTrackers(m[0].replace(/&amp;/g, '&')) };
       throw new Error('not_a_torrent');
     }
     throw new Error('download_failed');
   }
 }
+
+/** A bare hash finds peers through DHT only: public trackers make the start faster. */
+const withTrackers = (magnet: string) =>
+  /[?&]tr=/.test(magnet)
+    ? magnet
+    : magnet + ['udp://tracker.opentrackr.org:1337/announce', 'udp://open.stealth.si:80/announce', 'udp://tracker.torrent.eu.org:451/announce'].map((t) => `&tr=${encodeURIComponent(t)}`).join('');
 
 async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
   const ctrl = new AbortController();
@@ -307,9 +316,9 @@ async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Pro
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } catch (e) {
-    if ((e as Error).name === 'AbortError') throw new Error('Индексатор не ответил вовремя');
+    if ((e as Error).name === 'AbortError') throw new Error('Источник раздач не ответил вовремя');
     const code = (e as { cause?: { code?: string } }).cause?.code;
-    if (code === 'ECONNREFUSED') throw new Error('Jackett / Prowlarr не запущен');
+    if (code === 'ECONNREFUSED' && /^https?:\/\/(127\.|localhost|\[::1\])/.test(url)) throw new Error('Jackett / Prowlarr не запущен');
     throw e;
   } finally {
     clearTimeout(t);

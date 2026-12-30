@@ -25,6 +25,7 @@ function defaults(): TvConfig {
     autostart: true,
     language: 'ru-RU',
     indexer: null,
+    trackersOff: [],
     sponsorSkip: DEFAULT_SPONSOR_SKIP,
     uiScale: 1,
     displayMode: 'appliance',
@@ -73,7 +74,7 @@ export class ConfigStore {
   }
 
   settings(): TvSettings {
-    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer, sponsorSkip, uiScale, displayMode, displayId, audioOutput, lanDirect } = this.value;
-    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null, sponsorSkip, uiScale, displayMode, displayId, audioOutput, lanDirect: !!lanDirect };
+    const { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer, trackersOff, sponsorSkip, uiScale, displayMode, displayId, audioOutput, lanDirect } = this.value;
+    return { tmdbApiKey, mediaDirs, downloadDir, autostart, language, indexer: indexer || null, trackersOff: trackersOff || [], sponsorSkip, uiScale, displayMode, displayId, audioOutput, lanDirect: !!lanDirect };
   }
 }

@@ -19,12 +19,14 @@ export interface ParsedRelease {
 }
 
 const has = (re: RegExp, s: string) => re.test(s);
+/** Kinozal marks the audio with two capital letters: "/ 2009 / ДБ, ПМ, АП (Гаврилов), СТ /" */
+const mark = (codes: string, s: string) => new RegExp(`[\\s/,|](?:${codes})(?=[\\s/,|(])`).test(s);
 
 export function parseRelease(raw: string): ParsedRelease {
   const s = ` ${raw.replace(/[._]+/g, ' ')} `;
   const tags: string[] = [];
   let quality: string | undefined;
-  if (has(/\b(2160p|4k|uhd)\b/i, s)) quality = '2160p';
+  if (has(/\b(2160p|4k|uhd)\b|4к(?![а-яё])/i, s)) quality = '2160p';
   else if (has(/\b1080[pi]\b/i, s)) quality = '1080p';
   else if (has(/\b720p\b/i, s)) quality = '720p';
   else if (has(/\b(480p|576p|dvdrip|dvd5|dvd9|satrip|tvrip|vhsrip|xvid|divx)\b/i, s)) quality = 'SD';
@@ -40,15 +42,15 @@ export function parseRelease(raw: string): ParsedRelease {
   if (has(/\b(hevc|x265|h ?265)\b/i, s)) tags.push('HEVC');
 
   // Russian release conventions: "Дубляж", "D" / "P" / "MVO" / "AVO" markers, studios
-  const dub = has(/дубл|\bdub(bed)?\b|\| ?d\b|\bd\b(?= ?[|,\]])/i, s);
-  const mvo = has(/многоголос|\bmvo\b|\| ?p\b|lostfilm|newstudio|hdrezka|rezka|кубик в кубе|kubik|jaskier|amedia|baibako|coldfilm|alexfilm|tvshows|ideafilm|novamedia|red head sound|кинопоиск|ozz|le-production|sdi media/i, s);
-  const avo = has(/авторск|одноголос|\bavo\b|\bvo\b|гоблин|гаврилов|володарск|сербин|живов|пучков/i, s);
+  const dub = has(/дубл|\bdub(bed)?\b|\| ?d\b|\bd\b(?= ?[|,\]])/i, s) || mark('ДБ', s);
+  const mvo = has(/многоголос|\bmvo\b|\bdvo\b|\| ?p\d?\b|lostfilm|newstudio|hdrezka|rezka|кубик в кубе|kubik|jaskier|amedia|baibako|coldfilm|alexfilm|tvshows|ideafilm|novamedia|red head sound|кинопоиск|ozz|le-production|sdi media/i, s) || mark('ПМ|ЛМ|ПД|ЛД', s);
+  const avo = has(/авторск|одноголос|\bavo\b|\bvo\b|\| ?[al]\d?\b(?= ?[|,]| *$)|гоблин|гаврилов|володарск|сербин|живов|пучков/i, s) || mark('АП|ПО|ЛО', s);
   if (dub) tags.push('Дубляж');
   else if (mvo) tags.push('Многоголосый');
   else if (avo) tags.push('Авторский');
-  const sub = has(/субтитр|\bsubs?\b/i, s);
+  const sub = has(/субтитр|\bsubs?\b/i, s) || mark('СТ', s);
   if (sub && !dub && !mvo && !avo) tags.push('Субтитры');
-  const russianAudio = dub || mvo || avo || has(/\brus\b|русск/i, s);
+  const russianAudio = dub || mvo || avo || (has(/\brus\b(?! ?sub)|русск(?!\S* ?суб)/i, s) && !has(/sub\S* ?\(?rus\b/i, s)) || mark('РУ', s);
 
   const cam = has(/\b(camrip|cam-?rip|hdcam|ts|telesync|hdts|tc|telecine|screener|scr)\b/i, s) && !has(/\b(web|bd|blu)/i, s);
   const is3d = has(/\b3d\b|half-?sbs|half-?ou/i, s);
@@ -134,6 +136,8 @@ export function rankRelease(r: RankInput, info = parseRelease(r.title)): { score
   else if (info.tags.includes('Многоголосый')) score += 70;
   else if (info.tags.includes('Авторский')) score += 35;
   else if (info.russianAudio) score += 30;
+  // a viewer who searches in Russian: a foreign release without a translation is the fallback, not the best one
+  else if (wanted.titles.some((t) => /[а-яё]/i.test(t)) && (!/[а-яё]/i.test(r.title) || /(?:\b|\d+x)ukr\b/i.test(r.title))) score -= 200;
   if (info.tags.includes('WEB-DL') || info.tags.includes('BluRay')) score += 25;
   if (info.cam) score -= 500;
   if (info.is3d) score -= 250;

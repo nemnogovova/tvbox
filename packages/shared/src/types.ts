@@ -389,6 +389,8 @@ export interface TvSettings {
   language: string;
   /** Torrent search for the catalog (Jackett / Prowlarr) */
   indexer?: IndexerSettings | null;
+  /** Built-in trackers switched off by the user (ids) */
+  trackersOff?: string[];
   /** Read-only info reported by the TV */
   indexerStatus?: IndexerStatus;
   youtubeSignedIn?: boolean;

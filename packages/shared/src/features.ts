@@ -230,10 +230,23 @@ export interface IndexerSettings {
   apiKey: string;
 }
 
+/** A tracker TVBox searches by itself */
+export interface TrackerSource {
+  id: string;
+  name: string;
+  note: string;
+  enabled: boolean;
+  /** Result of the last check */
+  ok?: boolean;
+  error?: string;
+}
+
 /** What the catalog uses for torrent search right now */
 export interface IndexerStatus {
-  /** configured – set in settings, auto – found on the TV PC (Jackett / Prowlarr installed locally) */
-  mode: 'configured' | 'auto' | 'none';
+  /** builtin – only the trackers inside TVBox, configured – set in settings, auto – found on the TV PC (Jackett / Prowlarr installed locally) */
+  mode: 'configured' | 'auto' | 'builtin' | 'none';
+  /** Trackers built into TVBox (absent: an old TVBox on the TV) */
+  sources?: TrackerSource[];
   kind?: IndexerKind;
   url?: string;
   /** Number of trackers enabled in the indexer */
