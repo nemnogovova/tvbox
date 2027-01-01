@@ -304,7 +304,16 @@ async function main(): Promise<void> {
   };
   /** while a program starts, TVBox's "starting…" screen stays over everything */
   let covering = false;
-  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps, independent);
+  const apps = new AppLauncher(desktop, db, nativeHwnd, showTvbox, platform.apps, independent, {
+    // next to a monitor: programs belong to TVBox's screen and sound, not to the PC's
+    screen: () => {
+      const { display, fullscreen } = placement();
+      if (process.platform !== 'win32' || !fullscreen || display.id === screen.getPrimaryDisplay().id) return null;
+      const b = display.bounds;
+      return screen.dipToScreenPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
+    },
+    sound: (exe, release) => volume.program(exe, release),
+  });
   apps.on('cover', (on: boolean) => {
     if (!win || win.isDestroyed()) return;
     covering = on;
@@ -312,7 +321,8 @@ async function main(): Promise<void> {
       if (player.isPlaying) void player.control({ type: 'PAUSE' });
       win.setAlwaysOnTop(true, 'screen-saver');
     } else {
-      win.setAlwaysOnTop(false);
+      if (independent()) showTvbox();
+      else win.setAlwaysOnTop(false);
       send('tv:launching', null);
     }
   });

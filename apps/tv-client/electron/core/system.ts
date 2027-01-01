@@ -31,6 +31,7 @@ interface IAudioEndpointVolume {
 interface IMMDevice {
   int Activate(ref Guid id, int clsCtx, int activationParams, out IAudioEndpointVolume aev);
   int OpenPropertyStore(int access, out IPropertyStore store);
+  int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
 }
 [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PropKey { public Guid fmtid; public int pid; }
 [StructLayout(LayoutKind.Explicit, Size = 24)] struct PropVar { [FieldOffset(0)] public short vt; [FieldOffset(8)] public IntPtr p; }
@@ -48,6 +49,12 @@ interface IAudioSessionManager2 { int f(); int g(); int GetSessionEnumerator(out
 interface IAudioSessionEnumerator { int GetCount(out int n); int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object s); }
 [Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IAudioSessionControl2 { int GetState(out int s); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int GetProcessId(out uint pid); }
+// What the volume mixer in Windows Settings uses to give one program its own output.
+[Guid("ab3d4648-e242-459f-b02f-541c70306324"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
+interface IAudioPolicyConfig {
+  int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); int l(); int m(); int n(); int o(); int p(); int q(); int r(); int s();
+  [PreserveSig] int SetPersistedDefaultAudioEndpoint(uint pid, int flow, int role, IntPtr deviceId);
+}
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
 public static class TvboxAudio {
   [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVar v);
@@ -99,6 +106,67 @@ public static class TvboxAudio {
     }
     return elsewhere ? "other" : here ? "target" : "idle";
   }
+  [DllImport("combase.dll")] static extern int RoGetActivationFactory(IntPtr name, ref Guid iid, [MarshalAs(UnmanagedType.IInspectable)] out object o);
+  [DllImport("combase.dll", CharSet = CharSet.Unicode)] static extern int WindowsCreateString(string s, int n, out IntPtr h);
+  [DllImport("combase.dll")] static extern int WindowsDeleteString(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, System.Text.StringBuilder s, ref int size);
+  static string Exe(uint pid) {
+    IntPtr p = OpenProcess(0x1000, false, pid);
+    if (p == IntPtr.Zero) return "";
+    try {
+      var sb = new System.Text.StringBuilder(1024); int size = sb.Capacity;
+      return QueryFullProcessImageName(p, 0, sb, ref size) ? sb.ToString() : "";
+    } finally { CloseHandle(p); }
+  }
+  // Windows refuses (E_INVALIDARG) until the process has opened sound for the first time.
+  static bool Persist(uint pid, string device) {
+    string n = "Windows.Media.Internal.AudioPolicyConfig"; IntPtr name, id = IntPtr.Zero; object o;
+    Marshal.ThrowExceptionForHR(WindowsCreateString(n, n.Length, out name));
+    try {
+      var iid = typeof(IAudioPolicyConfig).GUID;
+      Marshal.ThrowExceptionForHR(RoGetActivationFactory(name, ref iid, out o));
+      if (device != "") Marshal.ThrowExceptionForHR(WindowsCreateString(device, device.Length, out id));
+      var policy = (IAudioPolicyConfig)o;
+      return policy.SetPersistedDefaultAudioEndpoint(pid, 0, 0, id) == 0 & policy.SetPersistedDefaultAudioEndpoint(pid, 0, 1, id) == 0;
+    } finally { WindowsDeleteString(name); if (id != IntPtr.Zero) WindowsDeleteString(id); }
+  }
+  // Another program's sound: give it the target output (or take that choice back). Answers where it
+  // was heard at this moment: a program that keeps its old stream follows only after a restart.
+  public static string App(string exe, bool release) {
+    var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
+    IMMDeviceCollection all; int n; bool here = false, other = false, playingHere = false, playingOther = false;
+    var pids = new System.Collections.Generic.HashSet<uint>();
+    Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(0, 1, out all));
+    Marshal.ThrowExceptionForHR(all.GetCount(out n));
+    for (int i = 0; i < n; i++) {
+      IMMDevice dev; object o; IAudioSessionEnumerator list; int count;
+      if (all.Item(i, out dev) != 0) continue;
+      var id = typeof(IAudioSessionManager2).GUID;
+      if (((IMMDeviceAny)(object)dev).Activate(ref id, 23, IntPtr.Zero, out o) != 0) continue;
+      if (((IAudioSessionManager2)o).GetSessionEnumerator(out list) != 0 || list.GetCount(out count) != 0) continue;
+      bool target = Name(dev) == Target;
+      for (int j = 0; j < count; j++) {
+        object s; int state; uint owner;
+        if (list.GetSession(j, out s) != 0) continue;
+        var c = (IAudioSessionControl2)s;
+        if (c.GetState(out state) != 0 || state == 2) continue;
+        c.GetProcessId(out owner);
+        if (owner == 0 || !string.Equals(Exe(owner), exe, StringComparison.OrdinalIgnoreCase)) continue;
+        pids.Add(owner);
+        if (target) { here = true; playingHere |= state == 1; } else { other = true; playingOther |= state == 1; }
+      }
+    }
+    if (pids.Count == 0) return "idle";
+    string device = "";
+    if (!release) {
+      Find(enumerator).GetId(out device);
+      device = @"\\?\SWD#MMDEVAPI#" + device + "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+    }
+    if (release || other) foreach (uint pid in pids) if (!Persist(pid, device)) return "refused";
+    return playingOther ? "other" : playingHere ? "target" : here ? "target" : "other";
+  }
   static IAudioEndpointVolume Vol() {
     var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
     IMMDevice dev = null;
@@ -127,6 +195,10 @@ while ($true) {
     [TvboxAudio]::Target = if ($b -eq '-') { '' } else { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
     if (-not [TvboxAudio]::Exists()) { [Console]::Out.WriteLine('none'); continue }
     if ($p[0] -eq 'route') { [Console]::Out.WriteLine('route ' + [TvboxAudio]::Route([uint32]$p[1])); continue }
+    if ($p[0] -eq 'app' -or $p[0] -eq 'free') {
+      $exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1]))
+      [Console]::Out.WriteLine('app ' + [TvboxAudio]::App($exe, $p[0] -eq 'free')); continue
+    }
     if ($p[0] -eq 'set') { [TvboxAudio]::SetVolume([float]::Parse($p[1], $inv)) }
     elseif ($p[0] -eq 'mute') { [TvboxAudio]::SetMute($p[1] -eq '1') }
     $v = [TvboxAudio]::GetVolume().ToString($inv)
@@ -275,6 +347,17 @@ export class SystemVolume {
   async route(pid: number): Promise<AudioRoute | null> {
     const line = this.target ? await this.ask(`route ${pid}`) : null;
     const m = /^route (target|other|idle)$/.exec(line || '');
+    return m ? (m[1] as AudioRoute) : null;
+  }
+
+  /**
+   * Windows: another program (by its exe) plays into the chosen output from now on, as if picked in
+   * the volume mixer. Answers where it is heard now; 'idle' — it has not opened sound yet.
+   */
+  async appRoute(exe: string, release = false): Promise<AudioRoute | null> {
+    if (process.platform !== 'win32' || !this.target) return null;
+    const line = await this.ask(`${release ? 'free' : 'app'} ${Buffer.from(exe, 'utf-8').toString('base64')}`);
+    const m = /^app (target|other|idle)$/.exec(line || '');
     return m ? (m[1] as AudioRoute) : null;
   }
 

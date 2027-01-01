@@ -1,7 +1,7 @@
 import type { WebContents, WebFrameMain } from 'electron';
 import type { TvSettings } from '@tvbox/shared';
 import type { ConfigStore } from './config';
-import type { SystemVolume } from './system';
+import type { AudioRoute, SystemVolume } from './system';
 
 /** Embedded players whose sound TVBox routes too (the screensaver's YouTube, Twitch). */
 export const isMediaFrame = (url: string) => /^https:\/\/(player\.twitch\.tv|www\.youtube(-nocookie)?\.com)\//.test(url);
@@ -244,6 +244,11 @@ export class TvAudio {
     } finally {
       this.checking = false;
     }
+  }
+  /** A program started from TVBox sounds where TVBox does; null: it has no output of its own to offer. */
+  async program(exe: string, release = false): Promise<AudioRoute | null> {
+    if (!this.independent || !this.output || !this.aim()) return null;
+    return this.device!.appRoute(exe, release);
   }
   private reopen() {
     this.misses++;

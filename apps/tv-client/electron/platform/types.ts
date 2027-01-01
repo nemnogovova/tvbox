@@ -26,6 +26,8 @@ export interface DesktopAdapter {
   windowState(id: string, state: 'maximize' | 'minimize' | 'restore'): Promise<boolean | null>;
   /** Make the window fill the screen; 'small' — it has a fixed size */
   borderless(id: string): Promise<string | null>;
+  /** Bring the window to the screen with this point (real pixels), without the focus */
+  place?(id: string, at: { x: number; y: number }): Promise<string | null>;
   /** Start a program; its process id (0 — unknown) */
   launch(file: string, args?: string, dir?: string): Promise<number>;
 

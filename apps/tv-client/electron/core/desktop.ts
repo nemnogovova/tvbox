@@ -53,6 +53,10 @@ public static class TvboxDesktop {
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr p, int cls, IntPtr[] info, int size, out int len);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO mi);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
@@ -89,11 +93,27 @@ public static class TvboxDesktop {
     } finally { CloseHandle(p); }
   }
 
+  /** Processes that started this one, nearest first. */
+  static string Parents(uint pid) {
+    var up = new List<string>();
+    for (int i = 0; i < 5 && pid != 0; i++) {
+      IntPtr p = OpenProcess(0x1000, false, pid);
+      if (p == IntPtr.Zero) break;
+      var info = new IntPtr[6]; int len;
+      int st; try { st = NtQueryInformationProcess(p, 0, info, 6 * IntPtr.Size, out len); } finally { CloseHandle(p); }
+      if (st != 0) break;
+      pid = (uint)info[5].ToInt64();
+      if (pid != 0) up.Add(pid.ToString());
+    }
+    return string.Join(",", up.ToArray());
+  }
+
   public static string Windows(long self) {
     var sb = new StringBuilder("[");
     IntPtr fg = GetForegroundWindow();
     bool first = true;
     var exeCache = new Dictionary<uint, string>();
+    var upCache = new Dictionary<uint, string>();
     EnumWindows(delegate (IntPtr h, IntPtr l) {
       if (!IsWindowVisible(h)) return true;
       if (GetWindow(h, 4) != IntPtr.Zero) return true;
@@ -112,9 +132,11 @@ public static class TvboxDesktop {
       var t = new StringBuilder(len + 2); GetWindowText(h, t, len + 2);
       string exe;
       if (!exeCache.TryGetValue(pid, out exe)) { exe = ExePath(pid); exeCache[pid] = exe; }
+      string up;
+      if (!upCache.TryGetValue(pid, out up)) { up = Parents(pid); upCache[pid] = up; }
       if (!first) sb.Append(",");
       first = false;
-      sb.Append("{\"hwnd\":\"" + h.ToInt64() + "\",\"pid\":" + pid + ",\"title\":\"" + Esc(t.ToString()) + "\",\"exe\":\"" + Esc(exe) + "\",\"cls\":\"" + Esc(c) + "\",\"fg\":" + (h == fg ? "true" : "false") + ",\"min\":" + (IsIconic(h) ? "true" : "false") + "}");
+      sb.Append("{\"hwnd\":\"" + h.ToInt64() + "\",\"pid\":" + pid + ",\"title\":\"" + Esc(t.ToString()) + "\",\"exe\":\"" + Esc(exe) + "\",\"cls\":\"" + Esc(c) + "\",\"fg\":" + (h == fg ? "true" : "false") + ",\"min\":" + (IsIconic(h) ? "true" : "false") + ",\"up\":[" + up + "]}");
       return true;
     }, IntPtr.Zero);
     sb.Append("]");
@@ -152,8 +174,50 @@ public static class TvboxDesktop {
     return ok ? "true" : "false";
   }
 
+  // Real pixels on every screen: a TV usually has another scale than the monitor (Windows 10 1607+).
+  static IntPtr RealPixels(IntPtr ctx) { try { return SetThreadDpiAwarenessContext(ctx); } catch { return IntPtr.Zero; } }
+
+  /** Bring a window to the screen with this point; its size and state stay the same. */
+  public static string Place(long hwnd, int x, int y) {
+    IntPtr old = RealPixels(new IntPtr(-4));
+    try { return PlaceOn(new IntPtr(hwnd), x, y); } finally { if (old != IntPtr.Zero) RealPixels(old); }
+  }
+
+  static string PlaceOn(IntPtr h, int x, int y) {
+    if (!IsWindow(h)) return "\"gone\"";
+    if (IsIconic(h)) return "\"min\"";
+    POINT pt = new POINT(); pt.X = x; pt.Y = y;
+    IntPtr to = MonitorFromPoint(pt, 2), from = MonitorFromWindow(h, 2);
+    if (to == from) return "\"here\"";
+    // still loading: moving it would hang this helper (and the touchpad) together with it
+    IntPtr res;
+    if (SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 2, 150, out res) == IntPtr.Zero) return "\"busy\"";
+    MONITORINFO a = new MONITORINFO(), b = new MONITORINFO();
+    a.cbSize = b.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+    if (!GetMonitorInfo(from, ref a) || !GetMonitorInfo(to, ref b)) return "\"nomonitor\"";
+    RECT r; GetWindowRect(h, out r);
+    int bw = b.rcMonitor.Right - b.rcMonitor.Left, bh = b.rcMonitor.Bottom - b.rcMonitor.Top;
+    bool zoomed = IsZoomed(h);
+    bool full = !zoomed && r.Left <= a.rcMonitor.Left && r.Top <= a.rcMonitor.Top && r.Right >= a.rcMonitor.Right && r.Bottom >= a.rcMonitor.Bottom;
+    if (zoomed) { ShowWindow(h, 9); GetWindowRect(h, out r); }
+    int w = full ? bw : Math.Min(r.Right - r.Left, bw), hh = full ? bh : Math.Min(r.Bottom - r.Top, bh);
+    int nx = b.rcMonitor.Left + (bw - w) / 2, ny = b.rcMonitor.Top + (bh - hh) / 2;
+    // Not SWP_ASYNCWINDOWPOS: the program would read these pixels in its own scale and jump about.
+    SetWindowPos(h, IntPtr.Zero, nx, ny, w, hh, 0x0004 | 0x0010 | 0x0020);
+    // crossing to a screen with another scale makes some windows resize themselves
+    if (full && GetWindowRect(h, out r) && (r.Left != nx || r.Top != ny || r.Right - r.Left != w || r.Bottom - r.Top != hh))
+      SetWindowPos(h, IntPtr.Zero, nx, ny, w, hh, 0x0004 | 0x0010);
+    if (zoomed) ShowWindow(h, 3);
+    return "\"moved\"";
+  }
+
   /** Borderless window over the whole monitor (works for most windowed programs). */
   public static string Borderless(long hwnd) {
+    IntPtr old = RealPixels(new IntPtr(-4));
+    try { return BorderlessHere(hwnd); } finally { if (old != IntPtr.Zero) RealPixels(old); }
+  }
+
+  static string BorderlessHere(long hwnd) {
     IntPtr h = new IntPtr(hwnd);
     if (!IsWindow(h)) return "\"gone\"";
     IntPtr mon = MonitorFromWindow(h, 2);
@@ -292,6 +356,7 @@ while ($true) {
       'focus' { $out = [TvboxDesktop]::Focus([long]$p[1]) }
       'show' { $out = [TvboxDesktop]::Show([long]$p[1], [int]$p[2]) }
       'borderless' { $out = [TvboxDesktop]::Borderless([long]$p[1]) }
+      'place' { $out = [TvboxDesktop]::Place([long]$p[1], [int]$p[2], [int]$p[3]) }
       'launch' {
         $j = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1])) | ConvertFrom-Json
         $out = [TvboxDesktop]::Launch($j.file, $j.args, $j.dir)
@@ -314,6 +379,8 @@ export interface RawWindow {
   cls: string;
   fg: boolean;
   min: boolean;
+  /** processes that started this one, nearest first (Windows) */
+  up?: number[];
 }
 
 export interface RawAppsListing {
@@ -528,6 +595,11 @@ export class DesktopHelper {
 
   borderless(hwnd: string): Promise<string | null> {
     return this.call<string>(`borderless ${Number(hwnd)}`);
+  }
+
+  /** Bring the window to the screen with this point (real pixels) */
+  place(hwnd: string, at: { x: number; y: number }): Promise<string | null> {
+    return this.call<string>(`place ${Number(hwnd)} ${Math.round(at.x)} ${Math.round(at.y)}`);
   }
 
   async launch(file: string, args?: string, dir?: string): Promise<number> {

@@ -60,7 +60,33 @@ interface Tracked {
   seen: Set<string>;
   /** TVBox still covers the screen while the program gets ready (no desktop, no window jumping around) */
   covered: boolean;
+  /** its exe, when TVBox starts it directly (not through a launcher or a link) */
+  exe: string | null;
+  /** processes that already had windows before the launch: whatever they open belongs to the PC's user */
+  pidsBefore: Set<number>;
+  /** when each window was first seen (new ones are kept on TVBox's screen for a while) */
+  firstSeen: Map<string, number>;
+  /** programs whose sound is TVBox's business: exe → settled */
+  sound: Map<string, 'wait' | 'done' | 'follows'>;
+  /** asking where its sound went: TVBox's cover stays meanwhile */
+  checking: boolean;
+  /** starts it again (sound opened in the wrong output before Windows accepted the choice) */
+  restart: (() => Promise<number>) | null;
 }
+
+/** A game may jump back to the main screen while it starts (intro, resolution switch). */
+const KEEP_ON_SCREEN_MS = 30_000;
+/** A program that opened its sound this soon after the start can still be started again unnoticed. */
+const RESTART_WITHIN_MS = 12_000;
+
+export interface AppTarget {
+  /** A point (real pixels) on the screen programs belong to; null — leave them where they open */
+  screen: () => { x: number; y: number } | null;
+  /** Send a program's sound to TVBox's output; answers where it is heard now */
+  sound: (exe: string, release?: boolean) => Promise<'target' | 'other' | 'idle' | null>;
+}
+
+const inside = (file: string, dir: string) => path.win32.resolve(file).toLowerCase().startsWith(path.win32.resolve(dir).toLowerCase() + '\\');
 
 // Launchers and helpers that open their own windows when a game starts through them
 const LAUNCHER_EXE = /\\(steam|steamwebhelper|steamservice|epicgameslauncher|epicwebhelper|galaxyclient|galaxyclient helper|upc|uplaywebcore|battle\.net|agent|eadesktop|eabackgroundservice|origin|explorer|searchhost|startmenuexperiencehost|shellexperiencehost|textinputhost|systemsettings)\.exe$/i;
@@ -88,6 +114,7 @@ export class AppLauncher extends EventEmitter {
     /** Where the programs come from (the platform adapter) */
     private readonly source: AppSource,
     private readonly independent = () => false,
+    private readonly target: AppTarget = { screen: () => null, sound: async () => null },
   ) {
     super();
     const cached = db.getJson<AppEntry[]>('apps:cache');
@@ -357,12 +384,14 @@ export class AppLauncher extends EventEmitter {
     const running = this.tracked.find((t) => t.appId === id && t.windows.size > 0);
     if (running) {
       const h = Array.from(running.windows)[0];
+      await this.place(h);
       this.hideTvbox();
       await this.helper.focus(h);
       this.schedule(400);
       return { ok: true };
     }
-    const before = new Set((await this.helper.windows()).map((w) => w.hwnd));
+    const open = await this.helper.windows();
+    const before = new Set(open.map((w) => w.hwnd));
     let file = a.target;
     let args = view?.args ?? a.args;
     if (a.kind === 'store') {
@@ -387,7 +416,17 @@ export class AppLauncher extends EventEmitter {
     }
     this.setOverride(id, { lastLaunchedAt: Date.now() });
     this.tracked = this.tracked.filter((t) => t.appId !== id);
+    const exe = a.kind !== 'store' && /\.exe$/i.test(file) && !/^[a-z][a-z0-9+.-]+:/i.test(file) ? file : null;
+    const sound: Tracked['sound'] = new Map();
+    // already open on the PC: its sound is shared with the windows there, leave it alone
+    if (exe && !open.some((w) => w.exe.toLowerCase() === exe.toLowerCase())) sound.set(exe, 'wait');
     this.tracked.push({
+      exe,
+      pidsBefore: new Set(open.map((w) => w.pid)),
+      firstSeen: new Map(),
+      checking: false,
+      sound,
+      restart: exe && pid && sound.size ? () => this.helper.launch(file, args, a.dir) : null,
       appId: id,
       name,
       kind: a.kind,
@@ -403,7 +442,83 @@ export class AppLauncher extends EventEmitter {
       covered: true,
     });
     this.schedule(400);
+    void this.settleSound(id);
     return { ok: true };
+  }
+
+  private async place(hwnd: string): Promise<void> {
+    const at = this.target.screen();
+    if (at) await this.helper.place?.(hwnd, at).catch(() => undefined);
+  }
+
+  /**
+   * The program's sound goes where TVBox's does. Windows accepts the choice only once the program has
+   * opened sound, and many games keep that first stream. The choice is remembered, so such a program
+   * is started again once, still behind TVBox's "starting…" screen; later starts are right at once.
+   */
+  private async settleSound(appId: string): Promise<void> {
+    const t = this.tracked.find((x) => x.appId === appId);
+    const began = Date.now();
+    while (t && this.tracked.includes(t) && Date.now() - began < 180_000) {
+      for (const [exe, state] of Array.from(t.sound)) {
+        if (state !== 'wait') continue;
+        let heard = await this.target.sound(exe).catch(() => null);
+        if (heard === null) return;
+        if (heard === 'idle') continue;
+        if (heard === 'target') {
+          t.sound.set(exe, 'done');
+          continue;
+        }
+        t.checking = true;
+        // just asked: most players move over by themselves within a moment
+        for (let i = 0; i < 5 && heard === 'other'; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          heard = (await this.target.sound(exe).catch(() => null)) ?? 'other';
+        }
+        if (heard !== 'other') {
+          t.sound.set(exe, 'follows');
+          t.checking = false;
+          continue;
+        }
+        t.sound.set(exe, 'done');
+        if (t.restart && t.covered && exe === t.exe && Date.now() - t.startedAt < RESTART_WITHIN_MS) await this.startAgain(t);
+        else console.warn(`[apps] ${t.name}: sound moves to TVBox's output at its next start`);
+        t.checking = false;
+      }
+      await new Promise((r) => setTimeout(r, Date.now() - began < 15_000 ? 200 : 1500));
+    }
+  }
+
+  private stop = killTree;
+
+  private async startAgain(t: Tracked): Promise<void> {
+    const again = t.restart!;
+    t.restart = null;
+    console.log(`[apps] ${t.name}: starting again so that its sound opens in TVBox's output`);
+    await this.stop(t.pid);
+    await new Promise((r) => setTimeout(r, 300));
+    t.pid = 0;
+    t.windows.clear();
+    t.handled.clear();
+    t.seen.clear();
+    t.firstSeen.clear();
+    t.everHadWindow = false;
+    t.startedAt = Date.now();
+    try {
+      t.pid = await again();
+    } catch (e) {
+      console.error('[apps] restart', e);
+      this.tracked = this.tracked.filter((x) => x !== t);
+      this.state = { ...this.state, launching: null };
+      this.emit('cover', false);
+      this.emit('launch-failed', t.name);
+      this.publish(true);
+    }
+  }
+
+  /** Programs that follow the choice at once get Windows' own output back for their life outside TVBox. */
+  private releaseSound(t: Tracked): void {
+    for (const [exe, state] of t.sound) if (state === 'follows') void this.target.sound(exe, true).catch(() => undefined);
   }
 
   async close(opts: { hwnd?: string; appId?: string; force?: boolean }): Promise<{ ok: boolean; error?: string }> {
@@ -415,6 +530,8 @@ export class AppLauncher extends EventEmitter {
       targets = windows.filter((w) => t?.windows.has(w.hwnd));
     }
     if (!targets.length) return { ok: false, error: 'not_found' };
+    const closing = new Set(targets.map((w) => w.hwnd));
+    for (const t of this.tracked) if (t.windows.size && Array.from(t.windows).every((h) => closing.has(h))) this.releaseSound(t);
     if (opts.force) {
       const pids = Array.from(new Set(targets.map((w) => w.pid)));
       await Promise.all(pids.map((pid) => killTree(pid)));
@@ -428,6 +545,7 @@ export class AppLauncher extends EventEmitter {
   async focus(hwnd: string | 'tvbox'): Promise<{ ok: boolean }> {
     if (hwnd === 'tvbox') this.showTvbox();
     else {
+      await this.place(hwnd);
       this.hideTvbox();
       await this.helper.focus(hwnd);
     }
@@ -437,6 +555,7 @@ export class AppLauncher extends EventEmitter {
 
   async windowAction(hwnd: string, action: string): Promise<{ ok: boolean; error?: string }> {
     if (action === 'fullscreen') {
+      await this.place(hwnd);
       this.hideTvbox();
       await this.helper.focus(hwnd);
       const r = await this.helper.borderless(hwnd);
@@ -503,11 +622,18 @@ export class AppLauncher extends EventEmitter {
           if (t.before.has(w.hwnd) || t.windows.has(w.hwnd) || owner(w.hwnd) || w.hwnd === own) continue;
           const mine = w.pid === t.pid && t.pid > 0;
           if (!mine && (now - t.startedAt > grace || LAUNCHER_EXE.test(w.exe || ''))) continue;
+          if (!mine && this.independent() && !this.belongs(t, w)) continue;
           t.windows.add(w.hwnd);
+          t.firstSeen.set(w.hwnd, now);
+          // a game started by its launcher: its sound follows too
+          if (w.exe && !t.pidsBefore.has(w.pid) && !/\\applicationframehost\.exe$/i.test(w.exe) && !Array.from(t.sound.keys()).some((e) => e.toLowerCase() === w.exe.toLowerCase())) t.sound.set(w.exe, 'wait');
         }
         if (t.windows.size) {
           t.everHadWindow = true;
           t.lastWindowAt = now;
+        }
+        for (const h of t.windows) {
+          if (now - (t.firstSeen.get(h) ?? 0) < KEEP_ON_SCREEN_MS && !raw.find((x) => x.hwnd === h)?.min) await this.place(h);
         }
         // Make the program's main window fill the screen once it settled (seen in two polls in a row).
         // Only while none of its stretched windows is open: a dialog over the game (an error, a
@@ -515,7 +641,7 @@ export class AppLauncher extends EventEmitter {
         let ready: string | null = null;
         const mainOpen = Array.from(t.handled).some((h) => t.windows.has(h));
         for (const h of t.windows) {
-          if (t.handled.has(h) || !t.seen.has(h)) continue;
+          if (t.checking || t.handled.has(h) || !t.seen.has(h)) continue;
           const w = raw.find((x) => x.hwnd === h);
           if (!w || w.min) continue;
           t.handled.add(h);
@@ -554,6 +680,7 @@ export class AppLauncher extends EventEmitter {
       }
       if ([...finished, ...expired].some((t) => t.covered)) this.emit('cover', false);
       if (finished.length || expired.length) {
+        for (const t of finished) this.releaseSound(t);
         this.tracked = this.tracked.filter((t) => !finished.includes(t) && !expired.includes(t));
         const othersOnScreen = this.tracked.some((t) => t.windows.size > 0);
         if (finished.length && !othersOnScreen) this.showTvbox();
@@ -590,6 +717,17 @@ export class AppLauncher extends EventEmitter {
       console.error('[apps] poll', e);
     }
     this.schedule(next);
+  }
+
+  /** Someone may be working on the PC's own screen meanwhile: their new windows are not the program's. */
+  private belongs(t: Tracked, w: RawWindow): boolean {
+    const exe = (w.exe || '').toLowerCase();
+    if (t.exe && exe === t.exe.toLowerCase()) return true;
+    if (t.kind === 'store' && exe.endsWith('\\applicationframehost.exe')) return true;
+    if (t.pidsBefore.has(w.pid)) return false;
+    if (t.pid && w.up?.includes(t.pid)) return true;
+    if (t.exe) return !!exe && inside(exe, path.win32.dirname(t.exe));
+    return t.kind !== 'steam' || exe.includes('\\steamapps\\');
   }
 
   private publish(force = false): void {
