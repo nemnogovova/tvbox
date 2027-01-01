@@ -227,7 +227,12 @@ public static class TvboxDesktop {
     RECT r; GetWindowRect(h, out r);
     long st = GetWindowLongPtr(h, -16).ToInt64();
     bool covers = r.Left <= mi.rcMonitor.Left && r.Top <= mi.rcMonitor.Top && r.Right >= mi.rcMonitor.Right && r.Bottom >= mi.rcMonitor.Bottom;
-    if (covers && (st & 0x00C00000L) != 0x00C00000L) return "\"already\"";
+    if (covers && (st & 0x00C00000L) != 0x00C00000L) {
+      if (r.Left == mi.rcMonitor.Left && r.Top == mi.rcMonitor.Top && r.Right == mi.rcMonitor.Right && r.Bottom == mi.rcMonitor.Bottom) return "\"already\"";
+      // full screen but larger than it: the rest would show on the next monitor
+      SetWindowPos(h, IntPtr.Zero, mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right - mi.rcMonitor.Left, mi.rcMonitor.Bottom - mi.rcMonitor.Top, 0x0004 | 0x0010);
+      return "\"trimmed\"";
+    }
     // fixed-size small windows (dialogs, splash screens, launchers) are left alone
     bool resizable = (st & 0x00040000L) != 0 || (st & 0x00010000L) != 0;
     long area = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
